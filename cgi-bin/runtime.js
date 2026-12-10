@@ -832,11 +832,36 @@ var require_server_store = __commonJS({
   }
 });
 
+// cgi-bin/src/config/byte-size.js
+var require_byte_size = __commonJS({
+  "cgi-bin/src/config/byte-size.js"(exports2, module2) {
+    "use strict";
+    var { error } = require_errors();
+    function parseByteSize(value) {
+      let bytes = value;
+      if (typeof value === "string") {
+        const match = /^([0-9]+)\s*([KMG])?$/i.exec(value.trim());
+        if (match) {
+          const amount = Number(match[1]);
+          const power = { K: 1, M: 2, G: 3 }[(match[2] || "").toUpperCase()] || 0;
+          bytes = Number.isSafeInteger(amount) ? amount * 1024 ** power : NaN;
+        } else bytes = NaN;
+      }
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+        throw error("SETTINGS_INVALID", 'Byte \uD55C\uB3C4\uB294 \uC591\uC758 \uC815\uC218 \uB610\uB294 "512M", "2G" \uD615\uC2DD\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4. K/M/G\uB294 1024 \uAE30\uC900\uC785\uB2C8\uB2E4.');
+      }
+      return bytes;
+    }
+    module2.exports = { parseByteSize };
+  }
+});
+
 // cgi-bin/src/config/settings-validator.js
 var require_settings_validator = __commonJS({
   "cgi-bin/src/config/settings-validator.js"(exports2, module2) {
     "use strict";
     var { error } = require_errors();
+    var { parseByteSize } = require_byte_size();
     var MAX_WRITER_QUEUE_CAPACITY = 2147483647;
     function positiveInteger(value) {
       return Number.isInteger(value) && value > 0;
@@ -858,11 +883,22 @@ var require_settings_validator = __commonJS({
       const writer = value?.writer;
       const scheduler = value?.scheduler === void 0 ? { mode: "conditional", fifoPriority: 50, nice: -10, gomaxprocs: 0 } : value.scheduler;
       const performance = value?.performance;
+      const disk = value?.diskProtection === void 0 ? { enabled: false, mode: "percent", limit: 90, checkIntervalMs: 5e3 } : value.diskProtection;
+      const diskLimit = disk?.mode === "bytes" ? parseByteSize(disk.limit) : disk?.limit;
+      if (!disk || typeof disk !== "object" || Array.isArray(disk) || typeof disk.enabled !== "boolean" || !["bytes", "percent"].includes(disk.mode) || !Number.isFinite(diskLimit) || diskLimit <= 0 || (disk.mode === "percent" ? diskLimit > 100 : !Number.isSafeInteger(diskLimit)) || !Number.isSafeInteger(disk.checkIntervalMs) || disk.checkIntervalMs < 1e3 || disk.checkIntervalMs > 36e5) {
+        throw error("SETTINGS_INVALID", "LS diskProtection \uC124\uC815\uC774 \uC798\uBABB\uB418\uC5C8\uC2B5\uB2C8\uB2E4. mode, limit, checkIntervalMs\uB97C \uD655\uC778\uD558\uC2ED\uC2DC\uC624.");
+      }
       if (!value || typeof value !== "object" || Array.isArray(value) || !interval || typeof interval !== "object" || Array.isArray(interval) || typeof interval.useTaskCycle !== "boolean" || !timer || typeof timer !== "object" || Array.isArray(timer) || typeof timer.showAbsoluteTimerOption !== "boolean" || typeof timer.defaultUseAbsoluteTimer !== "boolean" || !scheduler || typeof scheduler !== "object" || Array.isArray(scheduler) || !["off", "conditional", "force"].includes(scheduler.mode) || !["fifoPriority", "nice", "gomaxprocs"].every((key) => Number.isSafeInteger(scheduler[key])) || !writer || typeof writer !== "object" || Array.isArray(writer) || !positiveInteger(writer.queueCapacity) || writer.queueCapacity > MAX_WRITER_QUEUE_CAPACITY || !positiveInteger(writer.flushMaxRows) || writer.flushMaxRows > 65535 || !positiveInteger(writer.flushIntervalMs) || writer.flushIntervalMs > 60 * 60 * 1e3 || !performance || typeof performance !== "object" || Array.isArray(performance) || typeof performance.enabled !== "boolean" || performance.overrunDetailEnabled !== void 0 && typeof performance.overrunDetailEnabled !== "boolean" || !positiveInteger(performance.jobSampleCount) || !positiveInteger(performance.writerSummaryIntervalMs)) {
         throw error("SETTINGS_INVALID", "LS interval \uC124\uC815\uC774 \uC798\uBABB\uB418\uC5C8\uC2B5\uB2C8\uB2E4.");
       }
       return {
         interval: { useTaskCycle: interval.useTaskCycle },
+        diskProtection: {
+          enabled: disk.enabled,
+          mode: disk.mode,
+          limit: typeof disk.limit === "string" ? disk.limit.trim() : disk.limit,
+          checkIntervalMs: disk.checkIntervalMs
+        },
         timer: { showAbsoluteTimerOption: timer.showAbsoluteTimerOption, defaultUseAbsoluteTimer: timer.defaultUseAbsoluteTimer },
         // FIFO 0..99 (0=OTHER), nice -20..19, GOMAXPROCS 0..64 (0=Go default).
         // Bounds are applied by Go at daemon restart so configured->applied
@@ -949,6 +985,7 @@ var require_settings_loader = __commonJS({
           // requested/applied values; this loader preserves out-of-range integers.
           scheduler: { mode: "conditional", fifoPriority: 50, nice: -10, gomaxprocs: 0 },
           writer: { queueCapacity: 512, flushMaxRows: 8192, flushIntervalMs: 1e3 },
+          diskProtection: { enabled: false, mode: "percent", limit: 90, checkIntervalMs: 5e3 },
           performance: { enabled: true, jobSampleCount: 1e3, writerSummaryIntervalMs: 3e4, overrunDetailEnabled: true }
         }
       };
@@ -982,6 +1019,7 @@ var require_settings_loader = __commonJS({
           timer: { ...base.ls.timer, ...value.ls?.timer && typeof value.ls.timer === "object" && !Array.isArray(value.ls.timer) ? value.ls.timer : {} },
           scheduler: value.ls?.scheduler === void 0 ? base.ls.scheduler : value.ls.scheduler && typeof value.ls.scheduler === "object" && !Array.isArray(value.ls.scheduler) ? { ...base.ls.scheduler, ...value.ls.scheduler } : value.ls.scheduler,
           writer: { ...base.ls.writer, ...value.ls?.writer && typeof value.ls.writer === "object" && !Array.isArray(value.ls.writer) ? value.ls.writer : {} },
+          diskProtection: value.ls?.diskProtection === void 0 ? base.ls.diskProtection : value.ls.diskProtection && typeof value.ls.diskProtection === "object" && !Array.isArray(value.ls.diskProtection) ? { ...base.ls.diskProtection, ...value.ls.diskProtection } : value.ls.diskProtection,
           performance: { ...base.ls.performance, ...value.ls?.performance && typeof value.ls.performance === "object" && !Array.isArray(value.ls.performance) ? value.ls.performance : {} }
         }
       });
@@ -1126,6 +1164,34 @@ var require_controller_adapter = __commonJS({
   }
 });
 
+// cgi-bin/src/collector/disk-protection.js
+var require_disk_protection = __commonJS({
+  "cgi-bin/src/collector/disk-protection.js"(exports2, module2) {
+    "use strict";
+    var { error } = require_errors();
+    function diskControlError(exitCode) {
+      if (exitCode === 20) return error(
+        "DISK_LIMIT_REACHED",
+        "Disk usage has reached the configured limit. Delete unnecessary data and configure Retention or shorten its retention period. Disk space may be reclaimed gradually after DELETE. Wait until measured usage falls below the limit, then start collection manually."
+      );
+      if (exitCode === 21) return error(
+        "DISK_MEASUREMENT_FAILED",
+        "Disk usage cannot be verified. Check the internal disk protection settings and storage access before starting collection."
+      );
+      return null;
+    }
+    function diskMonitoring(overview) {
+      const value = overview.runtime && overview.runtime.diskProtection;
+      const serviceState = overview.service && overview.service.controllerState || "UNKNOWN";
+      const active = ["RUNNING", "STARTING"].includes(serviceState);
+      const checkedAt = value && Date.parse(value.checkedAt);
+      const old = !Number.isFinite(checkedAt) || Date.now() - checkedAt > Math.max(3e4, Number(value.checkIntervalMs || 5e3) * 3 + 1e4);
+      return value && typeof value === "object" && !Array.isArray(value) ? { ...value, serviceState, stale: !active || value.enabled === true && old } : { status: "unavailable", serviceState, stale: true };
+    }
+    module2.exports = { diskControlError, diskMonitoring };
+  }
+});
+
 // cgi-bin/src/collector/ls-runtime.js
 var require_ls_runtime = __commonJS({
   "cgi-bin/src/collector/ls-runtime.js"(exports2, module2) {
@@ -1138,6 +1204,8 @@ var require_ls_runtime = __commonJS({
     var { loadSettings } = require_settings_loader();
     var { classifyControllerState } = require_controller_state();
     var { isNotInstalled } = require_controller_adapter();
+    var { diskControlError } = require_disk_protection();
+    var { parseByteSize } = require_byte_size();
     var LS_SERVICE_NAME = "_dbu_collector";
     var SNAPSHOT_FILE = "go-collector.json";
     var SECRET_FILE = "go-collector-secrets.json";
@@ -1146,13 +1214,21 @@ var require_ls_runtime = __commonJS({
     var BINARY_FILE = path.join("bin", "neo-dbus-collector");
     var LAUNCHER_FILE = "neo-dbus-launcher.js";
     var CONTROL_FILE = "neo-dbus-control.js";
+    var controlSequence = 0;
     function writePolicy(cgiRoot, settings) {
+      const disk = settings.ls.diskProtection;
       writeJsonAtomic(path.join(cgiRoot, "conf.d", SNAPSHOT_FILE), {
         schemaVersion: 2,
         logging: settings.logging,
         writer: settings.ls.writer,
         performance: settings.ls.performance,
-        scheduler: settings.ls.scheduler
+        scheduler: settings.ls.scheduler,
+        // Credentials stay private; the monitor discovers DBS_PATH through this profile.
+        diskProtection: {
+          ...disk,
+          limit: disk.mode === "bytes" ? parseByteSize(disk.limit) : disk.limit,
+          ...disk.enabled ? { server: settings.defaults.database.server } : {}
+        }
       });
     }
     function refreshLsPolicy(cgiRoot) {
@@ -1263,8 +1339,61 @@ var require_ls_runtime = __commonJS({
       function execControl(action, name) {
         ensureExecutable();
         if (!processApi || typeof processApi.exec !== "function") throw new Error("JSH process.exec() is unavailable for LS collector control.");
-        const exitCode = processApi.exec(files.control, action, name);
-        if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+        if (!["start", "reload"].includes(action)) {
+          const exitCode = processApi.exec(files.control, action, name);
+          if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+          return;
+        }
+        fs.mkdirSync(path.join(cgiRoot, "data"), { recursive: true });
+        let replyFile;
+        let requestId;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          requestId = `${Date.now().toString(36)}${(++controlSequence).toString(36)}${(Math.random().toString(36).slice(2) + "0000000000000000").slice(0, 16)}`;
+          const candidate = path.join(cgiRoot, "data", `control-reply-${requestId}.json`);
+          try {
+            const descriptor = fs.openSync(candidate, "wx", 384);
+            replyFile = candidate;
+            fs.closeSync(descriptor);
+            break;
+          } catch (reserveError) {
+            if (replyFile) {
+              try {
+                fs.unlinkSync(replyFile);
+              } catch (cleanupError) {
+                reserveError.cleanupError = cleanupError;
+              }
+              replyFile = void 0;
+            }
+            if (reserveError.code !== "EEXIST") throw reserveError;
+          }
+        }
+        if (!replyFile) throw new Error("Could not reserve a native control reply.");
+        let failure;
+        try {
+          const exitCode = processApi.exec(files.control, action, name, replyFile, requestId);
+          let reply;
+          try {
+            reply = JSON.parse(fs.readFileSync(replyFile, "utf8"));
+          } catch (_readError) {
+            throw new Error(`LS collector ${action} control reply is missing or invalid (exit=${exitCode}).`);
+          }
+          if (!reply || typeof reply !== "object" || Array.isArray(reply) || reply.requestId !== requestId || typeof reply.ok !== "boolean") throw new Error("Native control reply did not match this request.");
+          if (!reply.ok) {
+            const diskError = diskControlError(reply.code === "DISK_LIMIT_REACHED" ? 20 : reply.code === "DISK_MEASUREMENT_FAILED" ? 21 : 1);
+            throw diskError || new Error(`LS collector ${action} control command failed: ${reply.error || "unknown error"}`);
+          }
+          if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+        } catch (controlError) {
+          failure = controlError;
+          throw controlError;
+        } finally {
+          try {
+            fs.unlinkSync(replyFile);
+          } catch (cleanupError) {
+            if (failure) failure.cleanupError = cleanupError;
+            else throw cleanupError;
+          }
+        }
       }
       function install(callback) {
         try {
@@ -1678,6 +1807,8 @@ var require_http = __commonJS({
     }
     function statusForError(error) {
       const code = String(error && error.code || "");
+      if (code === "DISK_LIMIT_REACHED") return 409;
+      if (code === "DISK_MEASUREMENT_FAILED") return 503;
       if (code === "REQUEST_TOO_LARGE" || code === "LOG_TOO_LARGE") return 413;
       if (code === "DB_SERVER_CREATE_LOCKED") return 409;
       if (code === "JOB_REVISION_REQUIRED" || code === "TIMEZONE_UNSUPPORTED" || code === "JOB_DATA_SOURCE_MISMATCH") return 400;
@@ -5180,6 +5311,7 @@ var require_defaults = __commonJS({
 var require_manager = __commonJS({
   "cgi-bin/src/jobs/manager.js"(exports2, module2) {
     "use strict";
+    var { diskMonitoring } = require_disk_protection();
     var path = require("path");
     var { error } = require_errors();
     var { loadSettings } = require_settings_loader();
@@ -5856,8 +5988,10 @@ var require_manager = __commonJS({
             const job = this.view(name, config, state, null, index.revision);
             job.methodCallCount = index.methodCallCount;
             job.tagCount = index.tagCount;
+            job.diskStopReason = overview.runtime && overview.runtime.jobs && overview.runtime.jobs[name] && overview.runtime.jobs[name].stopReason || null;
             callback(null, {
               job,
+              diskProtection: diskMonitoring(overview),
               lastRun: this.lsLastRun(overview.runtime && overview.runtime.jobs && overview.runtime.jobs[name])
             });
           } catch (statusError) {
@@ -6909,7 +7043,7 @@ var require_manager = __commonJS({
                 }
                 this.lsRuntime.start(name, (controlError) => {
                   if (controlError) {
-                    done(controllerFailure("CONTROLLER_OPERATION_FAILED", "LS Job \uC2DC\uC791 \uC81C\uC5B4\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.", name, "STOPPED", controlError.message));
+                    done(["DISK_LIMIT_REACHED", "DISK_MEASUREMENT_FAILED"].includes(controlError.code) ? controlError : controllerFailure("CONTROLLER_OPERATION_FAILED", "LS Job \uC2DC\uC791 \uC81C\uC5B4\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.", name, "STOPPED", controlError.message));
                     return;
                   }
                   this.inspect(name, (_ignored, after) => {
@@ -7368,6 +7502,9 @@ var require_settings_manager = __commonJS({
           }
           const current = loadSettings(this.file);
           const productPolicy = loadProductPolicy(this.cgiRoot);
+          if (productPolicy.target === "ls" && patch?.ls?.diskProtection !== void 0) {
+            throw error("SETTINGS_INVALID", "diskProtection\uC740 \uB0B4\uBD80 \uC124\uC815 \uD30C\uC77C\uC5D0\uC11C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
+          }
           if (productPolicy.target === "ls" && patch && patch.defaults && patch.defaults.database && patch.defaults.database.server && patch.defaults.database.server !== current.defaults.database.server) {
             throw error("LS_DATABASE_PROFILE_FIXED", "LS\uC5D0\uC11C\uB294 \uAE30\uBCF8 Database Server\uB97C \uBCC0\uACBD\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uAE30\uC874 Database \uC124\uC815\uC744 \uC218\uC815\uD558\uC2ED\uC2DC\uC624.");
           }
@@ -7376,7 +7513,7 @@ var require_settings_manager = __commonJS({
             limits: patch && patch.limits ? patch.limits : current.limits,
             defaults: patch && patch.defaults ? patch.defaults : current.defaults,
             logging: patch && patch.logging ? patch.logging : current.logging,
-            ls: patch && patch.ls ? patch.ls : current.ls
+            ls: patch && patch.ls ? productPolicy.target === "ls" && typeof patch.ls === "object" && !Array.isArray(patch.ls) ? { ...patch.ls, diskProtection: current.ls.diskProtection } : patch.ls : current.ls
           });
           if (patch && patch.defaults) validateDatabaseDefault(this.cgiRoot, candidate.defaults);
           const next = { ...current, ...candidate };

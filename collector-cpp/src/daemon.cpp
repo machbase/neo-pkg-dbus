@@ -45,6 +45,10 @@ Json Job::runtime() {
             out["stateDetail"] = detail;
         if (!last_error.empty())
             out["lastError"] = last_error;
+        if (!stop_code.empty()) {
+            out["stopCode"] = stop_code;
+            out["stopReason"] = stop_reason;
+        }
     }
     {
         std::lock_guard<std::mutex> lock(counter_mutex);
@@ -60,9 +64,46 @@ Json Job::runtime() {
     return out;
 }
 Daemon::Daemon(fs::path root, Policies policy, Scheduler scheduler, AsyncLogger &logger)
-    : root_(std::move(root)), policy_(std::move(policy)), scheduling_(std::move(scheduler)), logger_(logger) {
+    : root_(std::move(root)), policy_(std::move(policy)),
+      disk_(policy_.disk, [this] { return database_storage_path(root_, policy_.disk.server,
+                                                            [this] { return closed_.load(); }); }),
+      scheduling_(std::move(scheduler)), logger_(logger) {
+    // Recover protection stop intents BEFORE replacing the runtime checkpoint.
+    // If active-state persistence failed before a crash, this second durable
+    // record still prevents restore() from restarting a protected Job.
+    const auto previous = root_ / "data/go-collector-runtime.json";
+    try {
+        if (fs::exists(previous)) {
+            auto saved = read_json(previous);
+            if (saved.contains("jobs") && saved["jobs"].is_object())
+                for (auto it = saved["jobs"].begin(); it != saved["jobs"].end(); ++it) {
+                    if (!valid_job_name(it.key()) || !it.value().is_object())
+                        continue;
+                    if (!it.value().contains("stopCode") || !it.value()["stopCode"].is_string())
+                        continue;
+                    auto code = it.value()["stopCode"].get<std::string>();
+                    if (code != "DISK_LIMIT_REACHED" && code != "DISK_MEASUREMENT_FAILED")
+                        continue;
+                    history_[it.key()] = it.value();
+                    history_[it.key()]["state"] = "stopped";
+                    disk_pending_stops_.insert(it.key());
+                    disk_stopped_at_boot_.insert(it.key());
+                }
+        }
+    } catch (const std::exception &) {
+        // A derived/corrupt snapshot must not make otherwise valid canonical
+        // configuration unusable. Fresh storage checks still precede Start.
+        logger_.log("_collector", "WARN", "disk", "previous protection stop checkpoint could not be read", true);
+    }
     checkpoint(true);
     writer_ = std::thread([this] { writer_loop(); });
+    try {
+        if (policy_.disk.enabled)
+            disk_worker_ = std::thread([this] { disk_loop(); });
+    } catch (...) {
+        shutdown();
+        throw;
+    }
 }
 Daemon::~Daemon() {
     try {
@@ -107,6 +148,18 @@ void Daemon::active(const std::string &name, bool enabled) {
 }
 void Daemon::start(const std::string &name) {
     require(!closed_, "collector is shutting down");
+    // Serialize measurement and Job publication with a protection stop. This
+    // closes the race where a new reader could appear after the stop snapshot.
+    std::unique_lock<std::mutex> protection(disk_actions_mutex_, std::defer_lock);
+    if (policy_.disk.enabled) {
+        protection.lock();
+        disk_.refresh([this] { return closed_.load(); });
+        mark_dirty();
+        enforce_disk();
+        checkpoint(true);
+        disk_.require_ready();
+        require(disk_pending_stops_.empty(), "could not persist disk protection stop state; retry after restoring configuration storage access");
+    }
     std::shared_ptr<Job> previous;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
@@ -326,6 +379,13 @@ void Daemon::prepare_and_read(const std::shared_ptr<Job> &job) {
         }
     }
     job->drain();
+    {
+        std::lock_guard<std::mutex> lock(job->state_mutex);
+        if (!job->stop_code.empty()) {
+            job->state = "stopped";
+            job->detail = job->stop_reason;
+        }
+    }
     if (auto outstanding = job->pool->retire())
         logger_.log(name, "ERROR", "collector",
                     "row buffer ownership leak detected at Job stop: outstanding=" +
@@ -336,6 +396,14 @@ void Daemon::prepare_and_read(const std::shared_ptr<Job> &job) {
 }
 void Daemon::restore() {
     for (auto &name : load_active(root_)) {
+        if (disk_stopped_at_boot_.count(name)) {
+            try {
+                active(name, false);
+            } catch (const std::exception &error) {
+                logger_.log(name, "ERROR", "disk", "could not clear restored protection stop: " + std::string(error.what()), true);
+            }
+            continue;
+        }
         try {
             auto lock = operation(name);
             std::lock_guard<std::mutex> guard(*lock);
@@ -425,7 +493,76 @@ Json Daemon::snapshot() {
         jobs[job->config.name] = std::move(value);
     }
     return Json{
-        {"updatedAt", utc(updated_.load())}, {"queueDepth", queue_depth_.load()}, {"jobs", std::move(jobs)}};
+        {"updatedAt", utc(updated_.load())}, {"queueDepth", queue_depth_.load()},
+        {"diskProtection", disk_.status()}, {"jobs", std::move(jobs)}};
+}
+void Daemon::enforce_disk() {
+    const auto status = disk_.status();
+    const auto state = status.at("status").get<std::string>();
+    if (state == "disabled")
+        return;
+    std::vector<std::string> stopped;
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        for (auto &pair : jobs_) {
+            if (state == "ok")
+                break;
+            auto &job = pair.second;
+            if (job->finished)
+                continue;
+            std::lock_guard<std::mutex> state_lock(job->state_mutex);
+            if (job->stop_code.empty()) {
+                job->stop_code = status.value("code", std::string("DISK_MEASUREMENT_FAILED"));
+                job->stop_reason = status.value("reason", std::string(disk_unavailable_message()));
+                job->state = "stopping";
+                job->detail = job->stop_reason;
+                stopped.push_back(pair.first);
+                disk_pending_stops_.insert(pair.first);
+            }
+            // Cancel ALL readers before any filesystem write or queue drain.
+            job->cancel.stop();
+        }
+    }
+    for (auto &name : stopped)
+        logger_.log(name, "WARN", "disk", status.value("reason", std::string()), true);
+    for (auto it = disk_pending_stops_.begin(); it != disk_pending_stops_.end();) {
+        const auto name = *it;
+        try {
+            active(name, false);
+            disk_reported_stops_.erase(name);
+            it = disk_pending_stops_.erase(it);
+        } catch (const std::exception &error) {
+            if (disk_reported_stops_.insert(name).second)
+                logger_.log(name, "ERROR", "disk", "could not persist stopped Job: " + std::string(error.what()), true);
+            ++it;
+        }
+    }
+}
+void Daemon::disk_loop() {
+    pthread_setname_np(pthread_self(), "dbus-disk");
+    std::string previous;
+    do {
+        try {
+            std::lock_guard<std::mutex> lock(disk_actions_mutex_);
+            if (closed_)
+                break;
+            auto value = disk_.refresh([this] { return closed_.load(); });
+            auto state = value.at("status").get<std::string>();
+            if (state != previous) {
+                logger_.log("_collector", state == "ok" ? "INFO" : "WARN", "disk",
+                            "disk protection status=" + state +
+                                (value.contains("reason") ? "; " + value["reason"].get<std::string>() : ""), true);
+                previous = state;
+            }
+            enforce_disk();
+            mark_dirty();
+            checkpoint(true);
+        } catch (const std::exception &error) {
+            // Reader cancellation happens before checkpoint I/O; failure to
+            // save a runtime snapshot cannot keep collection running.
+            std::cerr << "neo-dbus-collector: disk protection: " << error.what() << "\n";
+        }
+    } while (!disk_cancel_.wait_for(std::chrono::milliseconds(policy_.disk.interval_ms)));
 }
 void Daemon::checkpoint(bool force) {
     std::lock_guard<std::mutex> lock(checkpoint_mutex_);
@@ -529,6 +666,13 @@ void Daemon::maintenance() {
 void Daemon::shutdown() {
     if (closed_.exchange(true))
         return;
+    disk_cancel_.stop();
+    if (disk_worker_.joinable())
+        disk_worker_.join();
+    if (policy_.disk.enabled) {
+        std::lock_guard<std::mutex> lock(disk_actions_mutex_);
+        enforce_disk();
+    }
     std::vector<std::string> names = active_names();
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);

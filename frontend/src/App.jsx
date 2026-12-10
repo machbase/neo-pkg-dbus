@@ -5,6 +5,8 @@ import { createPackageChannel } from "./package-channel";
 import { DEFAULT_LS_DBUS_DESTINATION, DEFAULT_LS_DBUS_INTERFACE_PREFIX, MAX_LS_DBUS_DESTINATION_LENGTH, MAX_LS_DBUS_INTERFACE_PREFIX_LENGTH, buildJobTree, chartEvidenceKey, classifyLsDbusTestSettings, createDefaultJobConfig, createMethodCall, displayGridRow, hasCompleteNumericEvidence, hydrateJobConfig, isValidLsDbusDestination, isValidLsDbusInterfacePrefix, intervalMsFromMultiplier, intervalMultiplier, jobActions, jobNeedsStringValueColumn, maxIntervalMultiplier, nextDefaultJobName, parseSuccessValue, reorder, serializeJobConfig, taskPeriodMs, validateJobTags } from "./model";
 import { appendProductMethodCall, canUseTestMode as productCanUseTestMode, createInitialMethodCalls, dataCountLimit as productDataCountLimit, deviceStringBuilder as productDeviceStringBuilder, displayInputValue as productDisplayInputValue, inputLabel as productInputLabel, inputPrefix as productInputPrefix, minimumIntervalMs, normalizeProductTestMode, reconcileProductTags as reconcileGeneratedTags, retryConfigurable as productRetryConfigurable, resolveJobFormMode as jobFormMode, showsInterfaceManagement, storeInputValue as productStoreInputValue, supportsStringValueColumn as productSupportsStringValueColumn, tagConversionOptions as productTagConversionOptions, tagCsvImporter as productTagCsvImporter } from "@product";
 import Icon from "./components/Icon";
+import DiskMonitoring from "./components/DiskMonitoring";
+import { diskStopNotification, isDiskProtectionError } from "./disk-monitoring";
 import DataViewerPage from "./data-viewer/DataViewerPage";
 import LiveLogs from "./live-logs/LiveLogs";
 
@@ -30,6 +32,8 @@ function messageOf(error) {
     JOB_INVALID: "Job settings are invalid.",
     JOB_INVALID_CONFIG: "This Job configuration cannot be read. Recreate the Job before continuing.",
     JOB_RUNNING: "Stop the job before changing it.",
+    DISK_LIMIT_REACHED: "Disk usage has reached the configured limit. Delete unnecessary data and configure Retention or shorten its retention period. Disk space may be reclaimed gradually after DELETE. Wait until measured usage falls below the limit, then start collection manually.",
+    DISK_MEASUREMENT_FAILED: "Disk usage cannot be verified. Check the internal disk protection settings and storage access before starting collection.",
   };
   if (code) return messages[code] || `Request failed (${code}).`;
   const message = error?.message || error?.reason;
@@ -207,6 +211,9 @@ export function AppProvider({ children, surface }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [diskAlert, setDiskAlert] = useState(null);
+  const shownDiskStops = useRef(new Map());
+  const shownDiskAttempts = useRef(new Set());
   const [settings, setSettings] = useState(null);
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsError, setSettingsError] = useState(null);
@@ -240,6 +247,23 @@ export function AppProvider({ children, surface }) {
     setToasts((current) => [...current.slice(-2), { id, kind, message }]);
   }, []);
   const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), []);
+  const showDiskAlert = useCallback((value) => {
+    const alert = { ...value, eventKey: value.eventKey || `attempt-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    if (surface === "side") {
+      // Start may be clicked in Neo's separate side document. The dialog
+      // belongs in main, where it has room, rather than in the narrow side.
+      channelRef.current?.diskAlert(alert);
+      return;
+    }
+    const seen = alert.stopped ? shownDiskStops.current : shownDiskAttempts.current;
+    if (alert.stopped ? seen.get(alert.jobName) === alert.eventKey : seen.has(alert.eventKey)) return;
+    if (alert.stopped) seen.set(alert.jobName, alert.eventKey); else seen.add(alert.eventKey);
+    if (seen.size > 128) seen.delete(seen.keys().next().value);
+    setDiskAlert(alert);
+  }, [surface]);
+  const clearDiskStopAlert = useCallback((name) => shownDiskStops.current.delete(name), []);
+  const closeDiskAlert = useCallback(() => setDiskAlert(null), []);
+
   const commitJobSelection = useCallback((name, { broadcast = true } = {}) => {
     setSelected(name);
     if (surface !== "side") navigateRef.current(`/jobs/${encodeURIComponent(name)}`);
@@ -361,6 +385,7 @@ export function AppProvider({ children, surface }) {
         }
       }
       if (message.type === "refresh") void refresh();
+      if (message.type === "disk-alert" && surface !== "side") showDiskAlert(message.alert);
       if (message.type === "job-save-state") {
         if (message.active) {
           if (message.expiresAt <= Date.now()) return;
@@ -398,7 +423,7 @@ export function AppProvider({ children, surface }) {
     channelRef.current = channel;
     channel.ready(surface);
     return () => { channel.close(); channelRef.current = null; };
-  }, [clearJobSave, deferJobSelection, refresh, surface]);
+  }, [clearJobSave, deferJobSelection, refresh, showDiskAlert, surface]);
 
   // The initial list is loaded independently by side.html and main.html.
   // Publish the side's selection when it becomes available, rather than
@@ -438,18 +463,25 @@ export function AppProvider({ children, surface }) {
       return !signal?.aborted && isCurrent();
     } catch (failure) {
       if (!signal?.aborted && isCurrent() && failure?.name !== "AbortError") {
-        if (onError) onError(failure); else notify(failure);
+        if (isDiskProtectionError(failure)) showDiskAlert({ jobName, reason: messageOf(failure), stopped: false });
+        else if (onError) onError(failure); else notify(failure);
       }
       return false;
     }
-  }, [notify, refresh]);
+  }, [notify, refresh, showDiskAlert]);
 
   const provider = settingsLoading || settingsError || !settings ? undefined : settings.provider;
-  return <AppContext.Provider value={{ jobs, selected, loading, error, toasts, settings, settingsLoading, settingsError, provider, createModal, resourceRevision, jobRevision, jobSaving: jobSaveState.active, deferredJobSelection, beginJobSave, finishJobSave, refresh, selectJob, newJob, go, openCreateModal, closeCreateModal, resourceChanged, notify, dismissToast, run }}>{children}</AppContext.Provider>;
+  return <AppContext.Provider value={{ jobs, selected, loading, error, toasts, settings, settingsLoading, settingsError, provider, createModal, resourceRevision, jobRevision, jobSaving: jobSaveState.active, deferredJobSelection, beginJobSave, finishJobSave, refresh, selectJob, newJob, go, openCreateModal, closeCreateModal, resourceChanged, notify, dismissToast, showDiskAlert, clearDiskStopAlert, run }}>{children}
+    {surface !== "side" && diskAlert ? <Modal title={diskAlert.stopped ? "Collection stopped" : "Cannot start collection"} icon="warning" variant="disk-alert" captureEscape onClose={closeDiskAlert}>
+      {diskAlert.jobName ? <p>Job: <strong>{diskAlert.jobName}</strong></p> : null}
+      <p role="alert">{diskAlert.reason}</p>
+      <div className="neo-modal__footer"><button className="neo-button neo-button--primary" type="button" autoFocus onClick={closeDiskAlert}>OK</button></div>
+    </Modal> : null}
+  </AppContext.Provider>;
 }
 
 function useApp() {
-  return useContext(AppContext) || { jobs: [], selected: "", loading: false, error: null, toasts: [], settings: null, settingsLoading: false, settingsError: null, provider: null, createModal: "", resourceRevision: 0, jobRevision: 0, jobSaving: false, deferredJobSelection: "", beginJobSave() { return null; }, finishJobSave() { return { current: false, pendingSelection: "" }; }, refresh() {}, selectJob() {}, newJob() {}, go() {}, openCreateModal() {}, closeCreateModal() {}, resourceChanged() {}, notify() {}, dismissToast() {}, run: async () => false };
+  return useContext(AppContext) || { jobs: [], selected: "", loading: false, error: null, toasts: [], settings: null, settingsLoading: false, settingsError: null, provider: null, createModal: "", resourceRevision: 0, jobRevision: 0, jobSaving: false, deferredJobSelection: "", beginJobSave() { return null; }, finishJobSave() { return { current: false, pendingSelection: "" }; }, refresh() {}, selectJob() {}, newJob() {}, go() {}, openCreateModal() {}, closeCreateModal() {}, resourceChanged() {}, notify() {}, dismissToast() {}, showDiskAlert() {}, clearDiskStopAlert() {}, run: async () => false };
 }
 
 function StatusText({ job }) {
@@ -465,14 +497,19 @@ function IconButton({ icon, label, className = "", ...props }) {
   return <button className={`neo-icon-button ${className}`.trim()} type="button" aria-label={label} title={label} {...props}><Icon name={icon} /></button>;
 }
 
-function Modal({ title, ariaLabel = title, icon, variant = "", onClose, children, escapeDisabled = false }) {
+function Modal({ title, ariaLabel = title, icon, variant = "", onClose, children, escapeDisabled = false, captureEscape = false }) {
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
-    const closeOnEscape = (event) => { if (event.key === "Escape" && !escapeDisabled) onClose(); };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose, escapeDisabled]);
-  return <div className="neo-modal" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`neo-modal__dialog${variant ? ` neo-modal__dialog--${variant}` : ""}`} role="dialog" aria-modal="true" aria-label={ariaLabel}><header className="neo-modal__header"><div className="neo-modal__title">{icon ? <Icon name={icon} /> : null}<h2>{title}</h2></div><IconButton className="neo-modal__close" icon="close" label="Close" onClick={onClose} /></header><div className="neo-modal__body">{children}</div></section></div>;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape" && !escapeDisabled) {
+        if (captureEscape) event.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape, captureEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape, captureEscape);
+  }, [onClose, escapeDisabled, captureEscape]);
+  return <div className={`neo-modal${captureEscape ? " neo-modal--confirm" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`neo-modal__dialog${variant ? ` neo-modal__dialog--${variant}` : ""}`} role="dialog" aria-modal="true" aria-label={ariaLabel}><header className="neo-modal__header"><div className="neo-modal__title">{icon ? <Icon name={icon} /> : null}<h2>{title}</h2></div><IconButton className="neo-modal__close" icon="close" label="Close" onClick={onClose} /></header><div className="neo-modal__body">{children}</div></section></div>;
 }
 
 function DbusNamesConfirmModal({ fields, onCancel, onConfirm }) {
@@ -592,13 +629,32 @@ function JobDetail() {
   }, [app.jobRevision, loaded.reload]);
   const job = loaded.data?.job;
   const lastRun = loaded.data?.lastRun ?? null;
+  const diskProtection = loaded.data?.diskProtection;
+  const syncedProtectionStop = useRef("");
+  useEffect(() => {
+    // A protection stop is initiated by the daemon, outside app.run(). Refresh
+    // side.html even if this document's list already says stopped: the other
+    // document can still hold a running switch. Deduplicate by the observed
+    // stop and last write so our own list refresh cannot cause a request loop.
+    const alert = diskStopNotification(name, job, lastRun);
+    if (!alert) {
+      syncedProtectionStop.current = "";
+      if (job && (!job.diskStopReason || ["RUNNING", "STARTING"].includes(job.controllerState))) app.clearDiskStopAlert(name);
+      return;
+    }
+    const key = alert.eventKey;
+    if (syncedProtectionStop.current === key) return;
+    syncedProtectionStop.current = key;
+    app.showDiskAlert(alert);
+    void app.refresh({ broadcast: true });
+  }, [name, job?.diskStopReason, job?.controllerState, job?.revision, lastRun?.lastRunAt, lastRun?.lastStoredAt, app.refresh, app.showDiskAlert, app.clearDiskStopAlert]);
   const lastRunError = null;
   const hasSkippedCycles = Number(lastRun?.overrunCount || 0) > 0;
   useEffect(() => {
-    if (!job?.running) return undefined;
+    if (!job?.running && !diskProtection?.enabled) return undefined;
     const timer = setInterval(() => { void loaded.reload(); }, 5000);
     return () => clearInterval(timer);
-  }, [job?.running, loaded.reload, monitorRefreshEpoch]);
+  }, [job?.running, diskProtection?.enabled, loaded.reload, monitorRefreshEpoch]);
   const actions = jobActions(job);
   const config = job?.config || {};
   const loggingPolicy = app.settings?.logging || {};
@@ -674,8 +730,9 @@ function JobDetail() {
           {app.settings?.timerPolicy?.showAbsoluteTimerOption || config.schedule?.useAbsoluteTimer === true ? <OverviewValue label="ABSOLUTE-TIME TIMER" value={config.schedule?.useAbsoluteTimer === true ? "Enabled" : "Disabled"} /> : null}
         </OverviewCard>
         <OverviewCard label="METHOD CALLS" centered>
-          <strong className="neo-overview-card__count">{config.methodCalls?.length ?? job.methodCallCount ?? 0}</strong>
-          <span className="neo-overview-card__count-label">CALLS CONFIGURED</span>
+          <div className="neo-overview-card__call-count"><strong className="neo-overview-card__count">{config.methodCalls?.length ?? job.methodCallCount ?? 0}</strong>
+            <span className="neo-overview-card__count-label">CALLS CONFIGURED</span></div>
+          <DiskMonitoring value={diskProtection} />
           {hasSkippedCycles ? <div className="neo-overview-card__overrun"><span>SKIPPED {lastRun.overrunCount}{Number(lastRun.queueSkipped || 0) > 0 ? ` (QUEUE FULL: ${lastRun.queueSkipped})` : ""} · {lastRun.lastOverrunAt || "—"}</span><IconButton icon="delete_sweep" label="Clear skipped cycle monitoring" disabled={overrunClearing} onClick={clearOverrun} /></div> : null}
         </OverviewCard>
         <OverviewCard label="DATABASE" icon="database">

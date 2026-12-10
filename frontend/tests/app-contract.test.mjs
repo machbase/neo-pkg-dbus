@@ -157,7 +157,8 @@ test("Job 상세는 의미별 세 카드와 최신 실행 시각을 표시한다
   assert.match(source, /<th>Rows saved<\/th>/);
   assert.match(source, /setInterval\(\(\) => \{ void loaded\.reload\(\); \}, 5000\)/);
   assert.match(source, /const \[monitorRefreshEpoch, setMonitorRefreshEpoch\] = useState\(0\)/);
-  assert.match(source, /\[job\?\.running, loaded\.reload, monitorRefreshEpoch\]/);
+  assert.match(source, /\[job\?\.running, diskProtection\?\.enabled, loaded\.reload, monitorRefreshEpoch\]/);
+  assert.match(source, /if \(!job\?\.running && !diskProtection\?\.enabled\) return undefined/);
   assert.match(source, /label="Refresh monitoring"[^>]*onClick=\{refreshMonitoring\}/);
   assert.match(styles, /\.neo-job-overview\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
 });
@@ -224,7 +225,7 @@ test("Edit 경로 전환은 side Job 재선택 메시지로 되돌아가지 않�
   assert.match(source, /channel\.ready\(surface\)/);
   assert.match(source, /locationPathRef\.current === "\/" && initialName/);
   assert.match(source, /\}, \[notify, surface\]\);/);
-  assert.match(source, /\}, \[clearJobSave, deferJobSelection, refresh, surface\]\);/);
+  assert.match(source, /\}, \[clearJobSave, deferJobSelection, refresh, showDiskAlert, surface\]\);/);
   assert.doesNotMatch(source, /\}, \[navigate, refresh, surface\]\);/);
   assert.doesNotMatch(source, /\}, \[location\.pathname, navigate, notify, surface\]\);/);
 });

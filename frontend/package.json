@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "test": "npm run test:layout",
-    "test:layout": "node tests/model-contract.test.mjs && node tests/job-table-provisioning-contract.test.mjs && node tests/api-channel-contract.test.mjs && node tests/app-contract.test.mjs && node tests/ls-fixed-calls-editor.test.mjs && node --test tests/ls-tag-csv-import.test.mjs src/data-viewer/dataViewerModel.test.mjs tests/build-ls-interface.test.mjs src/live-logs/liveLogsModel.test.mjs tests/live-logs.test.mjs",
+    "test:layout": "node tests/model-contract.test.mjs && node tests/job-table-provisioning-contract.test.mjs && node tests/api-channel-contract.test.mjs && node tests/app-contract.test.mjs && node tests/ls-fixed-calls-editor.test.mjs && node --test tests/ls-tag-csv-import.test.mjs src/data-viewer/dataViewerModel.test.mjs tests/build-ls-interface.test.mjs src/live-logs/liveLogsModel.test.mjs tests/live-logs.test.mjs tests/disk-monitoring.test.mjs tests/disk-alert.test.mjs",
     "build:root": "node scripts/build-root.mjs"
   },
   "dependencies": {

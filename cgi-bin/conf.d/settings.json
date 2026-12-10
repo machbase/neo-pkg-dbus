@@ -17,6 +17,7 @@
     "timer": { "showAbsoluteTimerOption": true, "defaultUseAbsoluteTimer": false },
     "scheduler": { "mode": "conditional", "fifoPriority": 50, "nice": -10, "gomaxprocs": 0 },
     "writer": { "queueCapacity": 512, "flushMaxRows": 8192, "flushIntervalMs": 1000 },
+    "diskProtection": { "enabled": false, "mode": "percent", "limit": 90, "checkIntervalMs": 5000 },
     "performance": { "enabled": true, "jobSampleCount": 1000, "writerSummaryIntervalMs": 30000, "overrunDetailEnabled": true }
   }
 }

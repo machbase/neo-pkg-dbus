@@ -8,6 +8,7 @@ neo-pkg-dbus collects values exposed by a Linux D-Bus service and stores them in
 - Configure D-Bus calls, inputs, output values, and table mapping.
 - Start and stop Jobs from the Job list.
 - Monitor the latest run, skipped scheduled cycles, and stored data.
+- On LS deployments, monitor shared disk usage and stop collection at an internally configured [disk protection limit](docs/DISK_PROTECTION.md).
 - Change the active log level, view live logs, and browse saved log files.
 
 Each Job runs on its configured time boundary. If a scheduled cycle arrives while the previous cycle is still running, the cycle is skipped and shown in the Job monitoring view. The reset icon beside the skip notice clears only this monitoring counter; it does not restart collection.

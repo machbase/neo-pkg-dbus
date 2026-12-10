@@ -1,5 +1,27 @@
 # DBus Collector 통합 SDD
 
+CCR-114 OFF 표시 변경 (2026-12-09 사용자 명시 요청·승인): 보호 설정 enabled=false이면 Monitoring의 디스크 용량 표시 전체를 숨긴다. 기존 OFF의 세 값 dash 표시는 이 규칙으로 대체한다. 보호 ON에서 측정 불가/stale인 경우의 dash와 색상·모달은 유지하며 BE 측정·설정·공개 API는 변경하지 않는다.
+
+CCR-114 화면 간소화 변경 (2026-12-09 사용자 명시 요청·승인): 이전 공통 저장소 전용 카드의 용량/사용률/한도/보호 상태/측정 시각 표시를 대체한다. Monitoring 상단 CALLS CONFIGURED 카드 아래 File System Total/Used/Available 세 값만 작은 글씨로 표시하며 보호 상태와 한도 등은 상시 표시하지 않는다. 실제 측정이 없거나 stale이면 세 값은 dash로 표시한다. Available만 현재 선택 모드의 사용량이 설정 한도90% 이상일 때 warning,100% 이상일 때 error 색을 사용한다(표시 기준이며 보호 한도는 바꾸지 않는다). 보호 중단과 보호로 인한 Start 거부는 기존 Modal로 실제 이유·삭제/Retention·점진 회수·수동 재시작 안내를 표시한다. 동일 중단의 polling 중복 모달은 억제하고 Side 요청의 오류는 Main 모달에 전달한다. 내부 정책·측정·OFF 동작·공개 API 필드는 변경하지 않는다. 상세 진행은 docs/work/tasks/20261209-disk-compact-ui.md를 따른다.
+
+CCR-114 저장소 기준 변경 (2026-12-09 사용자 명시 승인: “이 기준으로 수정하자.”): 이전 수동 dataPath는 제거한다. 기본 Database 프로필의 공식 `V$PROPERTY`에서 `DBS_PATH`를 조회하여 상위 DB 폴더를 결정한다(dbs/trc/conf는 같은 상위라는 사용자 환경 원칙). %는 그 폴더가 위치한 파일시스템의 `capacity/available`을 OS에서 직접 측정하며, Byte는 DB 폴더의 할당 블록 점유량이다. 패키지 폴더를 별도 계수하거나 보호하지 않는다. 같은 파일시스템의 패키지는 % 사용률에 포함되고 다른 파일시스템은 제외한다. Blackbox 보호는 별도다. OFF에서는 DB 경로 조회·용량 측정이 모두 없다. 조회/경로/측정 실패 시 기존 503 차단·수집 중단·queue drain 계약을 유지한다. 공개 수치·오류 필드와 수동 재시작 원칙은 유지한다. 이유는 수동 경로 오류를 없애고 최종 보호 대상을 DB 저장소로 일치시키기 위함이다. 기본/상대 --data 및 경로·갱신 지연 조사 근거는 docs/work/tasks/20261209-disk-auto-path.md와 관련 조사 문서를 따른다. 실제 LS 실행 지원은 Linux/amd64이며, DB와 collector가 같은 경로를 보는 배치가 필요하다. 구현 및 검증 상태는 작업 문서에서 관리한다.
+
+CCR-114 DELETE 복구 안내 보완(2026-12-09 사용자 요청·승인): SQL DELETE 성공/건수 감소와 실제 디스크 공간 회수는 별개이며, 물리 회수는 점진적일 수 있다. 현재 측정 사용량이 한도 미만일 때 수동 Start한다. 기존 보호 정책·공개 필드는 변경하지 않고 경고·운영 안내를 보강하며 실제 FE·BE/DELETE 흐름으로 검증한다. 시험 중 회수 지연과 고정 DB 파일 기준 용량을 별도로 기록한다.
+
+## CCR-114 — LS 디스크 용량 보호 (2026-12-09 승인)
+
+2026-12-09 사용자 추가 요청: Byte 한도는 기존 양의 정수 외에 `"512M"`, `"2G"`처럼 K/M/G 단위 문자열도 허용한다. K/M/G는 1024의 1/2/3승이며 대소문자를 구분하지 않는다. 수량은 정수로 제한하고 변환 후 기존 safe integer 상한을 유지한다. 내부 settings 파일 표기는 보존하며 native 정책·공개 Monitoring에는 정수 Byte를 전달한다. %는 기존 숫자만 허용한다. 변경 이유는 내부 설정 파일의 가독성과 편의이며 측정·중단 정책 및 공개 API 수치 단위는 바뀌지 않는다.
+
+복구 보완: 유효한 이전 runtime checkpoint의 보호 중단 사유를 초기 checkpoint 교체 전에 읽어 보존하며, active-state 저장 실패로 남은 항목도 자동 restore에서 제외한다. 상태 저장 실패는 로그와 재시도로 처리하며, 기록이 손상되거나 모든 저장이 실패한 상황까지 지속성을 보장하는 것은 아니다.
+
+JSH 검증 보완: OS 명령의 exit 20은 보존되지만 중첩 JSH 제어 스크립트 경유 시 1로 반환되는 호출 경계를 확인했다. Start/Reload에는 wx로 확보한 요청별 0600 응답 파일과 requestId 검증을 사용한다. 정상·실패 모두 finally에서 제거하고 누락·다른 요청의 응답을 성공으로 처리하지 않는다. native 20/21 exit는 유지하지만 JSH는 typed 응답으로 오류를 전달한다. Stop 및 log/skip control은 응답 파일 생성 없이 기존 경로를 유지한다. 공개 성공·실패 의미는 같다. Job status의 `job.diskStopReason`은 마지막 보호 중단 이유다.
+
+- 이전: 저장소 용량 측정, 한도에 따른 Start 거부·수집 중단 및 Monitoring 표시가 없었다.
+- 변경: 내부 `ls.diskProtection`의 enabled/mode/limit/checkIntervalMs를 서비스 재시작 시 적용한다. 기본 OFF이며 OFF에서는 측정 자체가 없다. bytes/percent 중 하나를 사용하고 실제 DB 폴더는 위 승인대로 공식 DBS_PATH에서 결정한다. 주기는 기본 5초, 허용 1초~1시간이다. Byte는 폴더 할당 블록, %는 파일시스템의 가용 공간을 제외한 사용률이다. 한도 이상 또는 측정 불가이면 모든 reader를 중단하고 기존 queue를 drain·flush한다. 자동 재개하지 않으며 Start도 새로 확인한다. 강제 삭제·Retention 변경은 하지 않는다.
+- 공개 영향: LS Job status에 공통 `diskProtection`을 추가한다. 한도 초과는 HTTP 409 `DISK_LIMIT_REACHED`, 측정 실패는 HTTP 503 `DISK_MEASUREMENT_FAILED`로 이유를 전달한다. Monitoring은 읽기 전용이고 OFF·정지·오래된 측정을 구분한다. Settings API에 설정·실제 경로를 노출하거나 설정 편집을 추가하지 않는다. native control exit 20/21은 JSH 내부 오류 전달용이다.
+- 이유·근거·위험: 이슈 #35와 사용자 합의에 따라 디스크 full로 인한 Neo 중단을 예방한다. 샘플링·잔여 쓰기·비동기 삭제 때문에 하드 쿼터나 full 완전 방지는 보장하지 않는다. Byte 순회 비용, 경로·권한·파일 삭제 경합, 복수 Job 중단·복구를 검증하고 작업 문서에 결과를 구분해 기록한다.
+- 승인: 사용자가 내부 설정, OFF 시 측정 중단, 수집 정지·수동 재개, Monitoring 표시, 강제 삭제 제외를 확정했다. 기본 OFF·명시적 경로·측정 실패 차단을 포함한 계획 제시 뒤 "그럼 실제 수정 작업 시작하자."로 착수를 승인했다. generic·Blackbox는 제외한다. 운영 기준은 `docs/DISK_PROTECTION.md`를 따른다. 승인 기록은 구현·시험 완료 선언이 아니다.
+
 2026-11-05 승인 전환 **CCR-107**: LS의 실제 수집·저장 daemon을 Go/CGO에서
 독립 C++로 전환한다. 사용자 승인: “C++로 결정하자”, 기존 기능 검증 및 메모리
 누수 장기시험 요청. 이전 계약의 언어·goroutine 설명은 C++ native thread로

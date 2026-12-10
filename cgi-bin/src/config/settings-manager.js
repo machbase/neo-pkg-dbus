@@ -52,6 +52,9 @@ class SettingsManager {
       }
       const current = loadSettings(this.file);
       const productPolicy = loadProductPolicy(this.cgiRoot);
+      if (productPolicy.target === 'ls' && patch?.ls?.diskProtection !== undefined) {
+        throw error('SETTINGS_INVALID', 'diskProtection은 내부 설정 파일에서만 변경할 수 있습니다.');
+      }
       if (productPolicy.target === 'ls' && patch && patch.defaults
         && patch.defaults.database && patch.defaults.database.server
         && patch.defaults.database.server !== current.defaults.database.server) {
@@ -62,7 +65,10 @@ class SettingsManager {
         limits: patch && patch.limits ? patch.limits : current.limits,
         defaults: patch && patch.defaults ? patch.defaults : current.defaults,
         logging: patch && patch.logging ? patch.logging : current.logging,
-        ls: patch && patch.ls ? patch.ls : current.ls,
+        ls: patch && patch.ls
+          ? (productPolicy.target === 'ls' && typeof patch.ls === 'object' && !Array.isArray(patch.ls)
+            ? { ...patch.ls, diskProtection: current.ls.diskProtection } : patch.ls)
+          : current.ls,
       });
       if (patch && patch.defaults) validateDatabaseDefault(this.cgiRoot, candidate.defaults);
       const next = { ...current, ...candidate };

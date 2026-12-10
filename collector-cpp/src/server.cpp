@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/prctl.h>
 namespace collector {
 static volatile sig_atomic_t signalled = 0;
 static void signal_handler(int signal) { signalled = signal; }
@@ -32,7 +33,14 @@ static Json receive_json(int fd, size_t maximum = SIZE_MAX) {
             return Json::parse(text.substr(0, text.find('\n')));
     }
 }
-int send_command(const fs::path &root, const std::string &action, const std::string &name) {
+int send_command(const fs::path &root, const std::string &action, const std::string &name,
+                 const fs::path &reply_file, const std::string &request_id) {
+    if (!reply_file.empty())
+        require(request_id.size() >= 12 && request_id.size() <= 80 &&
+                    std::all_of(request_id.begin(), request_id.end(), [](char c) {
+                        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+                    }) && reply_file == root / "data" / ("control-reply-" + request_id + ".json"),
+                "invalid control reply path or request ID");
     auto address = socket_address(root);
     Ns deadline = clock_ns() + 10'000'000'000;
     std::string last;
@@ -49,6 +57,19 @@ int send_command(const fs::path &root, const std::string &action, const std::str
         auto text = Json{{"action", action}, {"name", name}}.dump() + "\n";
         write_all(fd.value, text.data(), text.size());
         auto result = receive_json(fd.value);
+        if (!reply_file.empty()) {
+            Json reply = {{"requestId", request_id}, {"ok", result.value("ok", false)}};
+            if (!reply["ok"].get<bool>()) {
+                reply["code"] = result.value("code", std::string());
+                reply["error"] = result.value("error", std::string("collector operation failed"));
+            }
+            write_json_atomic(reply_file, reply, 0600);
+        }
+        if (!result.value("ok", false)) {
+            auto code = result.value("code", std::string());
+            if (code == "DISK_LIMIT_REACHED" || code == "DISK_MEASUREMENT_FAILED")
+                return code == "DISK_LIMIT_REACHED" ? 20 : 21;
+        }
         require(result.value("ok", false), result.value("error", std::string("collector operation failed")));
         return 0;
     }
@@ -163,6 +184,8 @@ int serve(Daemon &daemon, const fs::path &root, int parent_pid) {
                         Json reply;
                         try {
                             reply = daemon.apply(command);
+                        } catch (const DiskError &error) {
+                            reply = {{"ok", false}, {"code", error.code}, {"error", error.what()}};
                         } catch (const std::exception &error) {
                             reply = {{"ok", false}, {"error", error.what()}};
                         }
@@ -228,7 +251,10 @@ int main(int argc, char **argv) {
     using namespace collector;
     try {
         fs::path root;
-        bool control = false;
+        fs::path reply_file;
+        std::string request_id;
+        bool control = false, storage_path = false;
+        std::string storage_server;
         int parent = 0;
         std::vector<std::string> positional;
         for (int i = 1; i < argc; ++i) {
@@ -239,6 +265,14 @@ int main(int argc, char **argv) {
                 parent = std::stoi(argv[++i]);
             else if (arg == "--control")
                 control = true;
+            else if (arg == "--storage-path" && i + 1 < argc) {
+                storage_path = true;
+                storage_server = argv[++i];
+            }
+            else if (arg == "--reply-file" && i + 1 < argc)
+                reply_file = argv[++i];
+            else if (arg == "--request-id" && i + 1 < argc)
+                request_id = argv[++i];
             else if (arg == "--help") {
                 std::cout << "neo-dbus-collector --root CGI_ROOT [--parent-pid PID]\nneo-dbus-collector "
                              "--root CGI_ROOT --control ACTION NAME\n";
@@ -248,11 +282,29 @@ int main(int argc, char **argv) {
         }
         require(!root.empty(), "--root is required");
         root = fs::absolute(root);
+        if (storage_path) {
+            require(!control && positional.empty() && parent > 0, "invalid storage discovery request");
+            require(prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent,
+                    "storage discovery parent is unavailable");
+            // Third-party connection/log descriptors are not guaranteed to
+            // have CLOEXEC. Do not keep an Appender or log file alive merely
+            // because a metadata helper inherited its descriptor.
+            std::vector<int> inherited;
+            for (const auto &fd : fs::directory_iterator("/proc/self/fd")) {
+                const int number = std::stoi(fd.path().filename().string());
+                if (number > STDERR_FILENO) inherited.push_back(number);
+            }
+            for (const int fd : inherited) close(fd);
+            std::cout << Json{{"path", query_database_storage_path(root, storage_server)}}.dump() << '\n';
+            return 0;
+        }
         signal(SIGPIPE, SIG_IGN);
         if (control) {
             require(positional.size() == 2, "control requires ACTION NAME");
-            return send_command(root, positional[0], positional[1]);
+            require(reply_file.empty() == request_id.empty(), "reply file and request ID are required together");
+            return send_command(root, positional[0], positional[1], reply_file, request_id);
         }
+        require(reply_file.empty() && request_id.empty(), "reply options are control-only");
         require(positional.empty(), "daemon accepts no positional arguments");
         require(parent >= 0, "parent PID must not be negative");
         fs::create_directories(root / "data");

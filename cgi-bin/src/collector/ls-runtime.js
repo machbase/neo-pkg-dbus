@@ -12,6 +12,8 @@ const { createServerStore } = require('../db/server-store.js');
 const { loadSettings } = require('../config/settings-loader.js');
 const { classifyControllerState } = require('../service/controller-state.js');
 const { isNotInstalled } = require('../service/controller-adapter.js');
+const { diskControlError } = require('./disk-protection.js');
+const { parseByteSize } = require('../config/byte-size.js');
 
 const LS_SERVICE_NAME = '_dbu_collector';
 const SNAPSHOT_FILE = 'go-collector.json';
@@ -21,14 +23,19 @@ const RUNTIME_FILE = 'go-collector-runtime.json';
 const BINARY_FILE = path.join('bin', 'neo-dbus-collector');
 const LAUNCHER_FILE = 'neo-dbus-launcher.js';
 const CONTROL_FILE = 'neo-dbus-control.js';
+let controlSequence = 0;
 
 function writePolicy(cgiRoot, settings) {
+  const disk = settings.ls.diskProtection;
   writeJsonAtomic(path.join(cgiRoot, 'conf.d', SNAPSHOT_FILE), {
     schemaVersion: 2,
     logging: settings.logging,
     writer: settings.ls.writer,
     performance: settings.ls.performance,
     scheduler: settings.ls.scheduler,
+    // Credentials stay private; the monitor discovers DBS_PATH through this profile.
+    diskProtection: { ...disk, limit: disk.mode === 'bytes' ? parseByteSize(disk.limit) : disk.limit,
+      ...(disk.enabled ? { server: settings.defaults.database.server } : {}) },
   });
 }
 
@@ -157,8 +164,59 @@ function createLsRuntime(options) {
     // process.exec() runs a JSH command file directly. The @ prefix is only
     // for an OS command; using it here asks the host to exec a JavaScript file
     // and fails with "exec format error" on Linux.
-    const exitCode = processApi.exec(files.control, action, name);
-    if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+    // Stop must not depend on allocating a reply artifact when storage is
+    // under pressure. Only operations which can start a reader need typed
+    // disk errors; preserve the original path for Stop/log/skip controls.
+    if (!['start', 'reload'].includes(action)) {
+      const exitCode = processApi.exec(files.control, action, name);
+      if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+      return;
+    }
+    // Some JSH versions flatten non-zero native/child-script exits to 1.
+    // A private, exclusively reserved per-request reply carries typed errors
+    // without a shared last-error file or races between unrelated Job controls.
+    fs.mkdirSync(path.join(cgiRoot, 'data'), { recursive: true });
+    let replyFile; let requestId;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      requestId = `${Date.now().toString(36)}${(++controlSequence).toString(36)}${(Math.random().toString(36).slice(2) + '0000000000000000').slice(0, 16)}`;
+      const candidate = path.join(cgiRoot, 'data', `control-reply-${requestId}.json`);
+      try {
+        const descriptor = fs.openSync(candidate, 'wx', 0o600);
+        replyFile = candidate;
+        fs.closeSync(descriptor);
+        break;
+      } catch (reserveError) {
+        if (replyFile) {
+          try { fs.unlinkSync(replyFile); } catch (cleanupError) { reserveError.cleanupError = cleanupError; }
+          replyFile = undefined;
+        }
+        if (reserveError.code !== 'EEXIST') throw reserveError;
+      }
+    }
+    if (!replyFile) throw new Error('Could not reserve a native control reply.');
+    let failure;
+    try {
+      const exitCode = processApi.exec(files.control, action, name, replyFile, requestId);
+      let reply;
+      try { reply = JSON.parse(fs.readFileSync(replyFile, 'utf8')); } catch (_readError) {
+        throw new Error(`LS collector ${action} control reply is missing or invalid (exit=${exitCode}).`);
+      }
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply)
+        || reply.requestId !== requestId || typeof reply.ok !== 'boolean') throw new Error('Native control reply did not match this request.');
+      if (!reply.ok) {
+        const diskError = diskControlError(reply.code === 'DISK_LIMIT_REACHED' ? 20 : reply.code === 'DISK_MEASUREMENT_FAILED' ? 21 : 1);
+        throw diskError || new Error(`LS collector ${action} control command failed: ${reply.error || 'unknown error'}`);
+      }
+      if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+    } catch (controlError) {
+      failure = controlError;
+      throw controlError;
+    } finally {
+      try { fs.unlinkSync(replyFile); } catch (cleanupError) {
+        if (failure) failure.cleanupError = cleanupError;
+        else throw cleanupError;
+      }
+    }
   }
 
   function install(callback) {

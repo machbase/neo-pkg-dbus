@@ -118,6 +118,8 @@ function fail(error, status) {
 
 function statusForError(error) {
   const code = String((error && error.code) || '');
+  if (code === 'DISK_LIMIT_REACHED') return 409;
+  if (code === 'DISK_MEASUREMENT_FAILED') return 503;
   if (code === 'REQUEST_TOO_LARGE' || code === 'LOG_TOO_LARGE') return 413;
   if (code === 'DB_SERVER_CREATE_LOCKED') return 409;
   if (code === 'JOB_REVISION_REQUIRED' || code === 'TIMEZONE_UNSUPPORTED'

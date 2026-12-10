@@ -3,6 +3,7 @@
 #include "native_db.hpp"
 #include "performance.hpp"
 #include "scheduler.hpp"
+#include "disk.hpp"
 #include <deque>
 #include <future>
 namespace collector {
@@ -42,6 +43,7 @@ struct Job {
     std::mutex state_mutex, counter_mutex, work_mutex, summary_mutex;
     std::condition_variable work_changed;
     std::string state = "starting", detail = "Preparing tags…", last_error;
+    std::string stop_code, stop_reason;
     uint64_t overruns = 0, queue_skipped = 0, pending = 0;
     Ns last_overrun = 0;
     CycleSummary summary;
@@ -79,6 +81,14 @@ class Daemon {
     };
     fs::path root_;
     Policies policy_;
+    DiskProtection disk_;
+    std::mutex disk_actions_mutex_;
+    Cancellation disk_cancel_;
+    std::thread disk_worker_;
+    std::set<std::string> disk_pending_stops_, disk_reported_stops_;
+    std::set<std::string> disk_stopped_at_boot_;
+    void disk_loop();
+    void enforce_disk();
     Scheduler scheduling_;
     AsyncLogger &logger_;
     std::mutex jobs_mutex_, active_mutex_, checkpoint_mutex_, registry_mutex_, preparation_mutex_,
@@ -135,6 +145,7 @@ class Daemon {
     bool closing() const { return closed_.load(); }
     bool failed() const { return writer_failed_.load(); }
 };
-int send_command(const fs::path &root, const std::string &action, const std::string &name);
+int send_command(const fs::path &root, const std::string &action, const std::string &name,
+                 const fs::path &reply_file = {}, const std::string &request_id = {});
 int serve(Daemon &daemon, const fs::path &root, int parent_pid);
 } // namespace collector

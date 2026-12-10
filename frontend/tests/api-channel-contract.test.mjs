@@ -107,3 +107,11 @@ assert.deepEqual(sent, [
   { type: "job-save-state", active: false, token: "save-1" },
 ]);
 console.log("api and channel contract tests passed");
+
+const diskAlert = { jobName: "job-1", reason: "Delete data and configure Retention", eventKey: "attempt-1", stopped: false };
+assert.equal(isPackageMessage({ type: "disk-alert", alert: diskAlert }), true);
+for (const patch of [{ reason: "" }, { reason: "x".repeat(2049) }, { jobName: {} }, { eventKey: "" }, { stopped: "yes" }])
+  assert.equal(isPackageMessage({ type: "disk-alert", alert: { ...diskAlert, ...patch } }), false);
+sent.length = 0;
+channel.diskAlert(diskAlert);
+assert.deepEqual(sent, [{ type: "disk-alert", alert: diskAlert }]);

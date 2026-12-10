@@ -1,6 +1,7 @@
 'use strict';
 
 const { error } = require('./errors.js');
+const { parseByteSize } = require('./byte-size.js');
 
 // Match the LS C++ queue depth/capacity counters (signed 32-bit int).
 // This is a representation limit, not a buffer allocation or operating target.
@@ -33,6 +34,16 @@ function lsPolicy(value) {
   const scheduler = value?.scheduler === undefined
     ? { mode: 'conditional', fifoPriority: 50, nice: -10, gomaxprocs: 0 } : value.scheduler;
   const performance = value?.performance;
+  const disk = value?.diskProtection === undefined
+    ? { enabled: false, mode: 'percent', limit: 90, checkIntervalMs: 5000 } : value.diskProtection;
+  const diskLimit = disk?.mode === 'bytes' ? parseByteSize(disk.limit) : disk?.limit;
+  if (!disk || typeof disk !== 'object' || Array.isArray(disk)
+    || typeof disk.enabled !== 'boolean' || !['bytes', 'percent'].includes(disk.mode)
+    || !Number.isFinite(diskLimit) || diskLimit <= 0
+    || (disk.mode === 'percent' ? diskLimit > 100 : !Number.isSafeInteger(diskLimit))
+    || !Number.isSafeInteger(disk.checkIntervalMs) || disk.checkIntervalMs < 1000 || disk.checkIntervalMs > 3600000) {
+    throw error('SETTINGS_INVALID', 'LS diskProtection 설정이 잘못되었습니다. mode, limit, checkIntervalMs를 확인하십시오.');
+  }
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || !interval || typeof interval !== 'object' || Array.isArray(interval)
     || typeof interval.useTaskCycle !== 'boolean'
@@ -55,6 +66,8 @@ function lsPolicy(value) {
   }
   return {
     interval: { useTaskCycle: interval.useTaskCycle },
+    diskProtection: { enabled: disk.enabled, mode: disk.mode, limit: typeof disk.limit === 'string' ? disk.limit.trim() : disk.limit,
+      checkIntervalMs: disk.checkIntervalMs },
     timer: { showAbsoluteTimerOption: timer.showAbsoluteTimerOption, defaultUseAbsoluteTimer: timer.defaultUseAbsoluteTimer },
     // FIFO 0..99 (0=OTHER), nice -20..19, GOMAXPROCS 0..64 (0=Go default).
     // Bounds are applied by Go at daemon restart so configured->applied
