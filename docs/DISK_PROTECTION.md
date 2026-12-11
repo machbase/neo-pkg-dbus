@@ -34,6 +34,8 @@ Protection targets DB storage only. A package (including Blackbox video chunks) 
 
 At or above the limit, all readers stop first. Already queued data drains through the normal append/flush path. The warning advises data cleanup and Retention configuration or a shorter retention period. No data is deleted, Retention is not changed, and Jobs do not automatically resume. Free space and start the desired Jobs manually. Start requests perform a fresh check.
 
+The package does not change the engine's `DISK_USED_RATIO_CAP`. The deployment decision is to retain the existing engine default and let Collector disk protection stop collection and notify the user before that engine limit is reached. On the tested PLC with Engine 8.5.14, an omitted or zero engine setting reports `RATIO_CAP=100`. This is distinct from Retention: disk protection stops and explains collection, while Retention deletes data by age to manage storage growth. The Retention button in the stop dialog provides convenient access to that separate policy.
+
 ## Recovering after a protection stop
 
 1. Delete unnecessary data using SQL, and configure Retention or shorten its retention period to prevent repeated stops.
@@ -60,3 +62,7 @@ Configuration remains file-only. The Settings API hides the path and rejects dis
 Generic and Blackbox protection are separate work.
 
 The current LS Collector is supported on Linux/amd64. The filesystem capacity API is portable C++17, but that does not imply native Windows/macOS support for the complete Collector or its allocated-block accounting. Linux containers measure the filesystem visible inside the container.
+
+## Retention setup
+
+Use **Retention** in Job Monitoring, Database settings, or the disk-stop dialog to view, add or disable the current table policy. The Monitoring button remains available when disk protection is OFF. See [Retention management](RETENTION.md). A change applies to every Job using the table; physical disk space can be reclaimed gradually, and collection must be restarted manually.

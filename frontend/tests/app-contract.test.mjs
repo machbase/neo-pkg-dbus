@@ -577,7 +577,7 @@ test("Data Viewer는 OPC UA 원본의 전체 탐색·Raw·Chart 화면을 공통
   const viewer = fs.readFileSync(new URL("../src/data-viewer/DataViewerPage.jsx", import.meta.url), "utf8");
   const styles = fs.readFileSync(new URL("../src/data-viewer/opcua-data-viewer.css", import.meta.url), "utf8");
   assert.match(app, /import DataViewerPage from "\.\/data-viewer\/DataViewerPage"/);
-  assert.match(app, /return <DataViewerPage job=\{name\} detail=\{loaded\.data\} \/>;/);
+  assert.match(app, /return <DataViewerPage job=\{name\} detail=\{loaded\.data\} notify=\{app\.notify\} tagPagination=\{app\.provider\?\.jobMode === "fixed"\} \/>;/);
   assert.match(viewer, /data-viewer-tag-tabs/);
   assert.match(viewer, /ResultPagination/);
   assert.match(viewer, /TimeRangeModal/);

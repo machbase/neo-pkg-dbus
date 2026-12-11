@@ -14,3 +14,5 @@ neo-pkg-dbus collects values exposed by a Linux D-Bus service and stores them in
 Each Job runs on its configured time boundary. If a scheduled cycle arrives while the previous cycle is still running, the cycle is skipped and shown in the Job monitoring view. The reset icon beside the skip notice clears only this monitoring counter; it does not restart collection.
 
 Use the package page in Machbase Neo to configure and operate the collector. Detailed development, build, package lifecycle, and API notes are kept in [the development guide](docs/DEVELOPMENT.md).
+
+LS table Retention can be managed from Database settings, Monitoring, and disk-protection alerts. See [Retention management](docs/RETENTION.md) for policy setup and disk-space recovery.

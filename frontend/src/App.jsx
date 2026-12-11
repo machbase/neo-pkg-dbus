@@ -6,6 +6,8 @@ import { DEFAULT_LS_DBUS_DESTINATION, DEFAULT_LS_DBUS_INTERFACE_PREFIX, MAX_LS_D
 import { appendProductMethodCall, canUseTestMode as productCanUseTestMode, createInitialMethodCalls, dataCountLimit as productDataCountLimit, deviceStringBuilder as productDeviceStringBuilder, displayInputValue as productDisplayInputValue, inputLabel as productInputLabel, inputPrefix as productInputPrefix, minimumIntervalMs, normalizeProductTestMode, reconcileProductTags as reconcileGeneratedTags, retryConfigurable as productRetryConfigurable, resolveJobFormMode as jobFormMode, showsInterfaceManagement, storeInputValue as productStoreInputValue, supportsStringValueColumn as productSupportsStringValueColumn, tagConversionOptions as productTagConversionOptions, tagCsvImporter as productTagCsvImporter } from "@product";
 import Icon from "./components/Icon";
 import DiskMonitoring from "./components/DiskMonitoring";
+import RetentionPanel from "./components/RetentionPanel";
+import RetentionControl from "./components/RetentionControl";
 import { diskStopNotification, isDiskProtectionError } from "./disk-monitoring";
 import DataViewerPage from "./data-viewer/DataViewerPage";
 import LiveLogs from "./live-logs/LiveLogs";
@@ -212,6 +214,11 @@ export function AppProvider({ children, surface }) {
   const [error, setError] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [diskAlert, setDiskAlert] = useState(null);
+  const [retentionTarget, setRetentionTarget] = useState(null);
+  const [retentionRevision, setRetentionRevision] = useState(0);
+  const retentionReturnFocus = useRef(null);
+  const openRetention = useCallback((target) => { retentionReturnFocus.current = globalThis.document?.activeElement;setRetentionTarget({ ...target }); }, []);
+  const closeRetention = useCallback(() => { setRetentionTarget(null);setRetentionRevision(value => value + 1);setTimeout(() => { if (retentionReturnFocus.current?.isConnected) retentionReturnFocus.current.focus(); }, 0); }, []);
   const shownDiskStops = useRef(new Map());
   const shownDiskAttempts = useRef(new Set());
   const [settings, setSettings] = useState(null);
@@ -471,17 +478,20 @@ export function AppProvider({ children, surface }) {
   }, [notify, refresh, showDiskAlert]);
 
   const provider = settingsLoading || settingsError || !settings ? undefined : settings.provider;
-  return <AppContext.Provider value={{ jobs, selected, loading, error, toasts, settings, settingsLoading, settingsError, provider, createModal, resourceRevision, jobRevision, jobSaving: jobSaveState.active, deferredJobSelection, beginJobSave, finishJobSave, refresh, selectJob, newJob, go, openCreateModal, closeCreateModal, resourceChanged, notify, dismissToast, showDiskAlert, clearDiskStopAlert, run }}>{children}
+  return <AppContext.Provider value={{ jobs, selected, loading, error, toasts, settings, settingsLoading, settingsError, provider, createModal, resourceRevision, jobRevision, jobSaving: jobSaveState.active, deferredJobSelection, beginJobSave, finishJobSave, refresh, selectJob, newJob, go, openCreateModal, closeCreateModal, resourceChanged, notify, dismissToast, showDiskAlert, clearDiskStopAlert, retentionOpen: Boolean(retentionTarget), retentionRevision, openRetention, run }}>{children}
     {surface !== "side" && diskAlert ? <Modal title={diskAlert.stopped ? "Collection stopped" : "Cannot start collection"} icon="warning" variant="disk-alert" captureEscape onClose={closeDiskAlert}>
       {diskAlert.jobName ? <p>Job: <strong>{diskAlert.jobName}</strong></p> : null}
       <p role="alert">{diskAlert.reason}</p>
-      <div className="neo-modal__footer"><button className="neo-button neo-button--primary" type="button" autoFocus onClick={closeDiskAlert}>OK</button></div>
+      <div className="neo-modal__footer">{provider?.jobMode === "fixed" && diskAlert.jobName ? <RetentionControl jobName={diskAlert.jobName} refreshKey={`${resourceRevision}/${retentionRevision}`} onOpen={() => openRetention({ jobName: diskAlert.jobName })} /> : null}<button className="neo-button neo-button--primary" type="button" autoFocus onClick={closeDiskAlert}>OK</button></div>
+    </Modal> : null}
+    {surface !== "side" && retentionTarget ? <Modal title="Retention" icon="auto_delete" variant="retention" captureEscape onClose={closeRetention}>
+      <RetentionPanel key={JSON.stringify(retentionTarget)} target={retentionTarget} onClose={closeRetention} onChanged={() => { setRetentionRevision(value => value + 1); }} />
     </Modal> : null}
   </AppContext.Provider>;
 }
 
 function useApp() {
-  return useContext(AppContext) || { jobs: [], selected: "", loading: false, error: null, toasts: [], settings: null, settingsLoading: false, settingsError: null, provider: null, createModal: "", resourceRevision: 0, jobRevision: 0, jobSaving: false, deferredJobSelection: "", beginJobSave() { return null; }, finishJobSave() { return { current: false, pendingSelection: "" }; }, refresh() {}, selectJob() {}, newJob() {}, go() {}, openCreateModal() {}, closeCreateModal() {}, resourceChanged() {}, notify() {}, dismissToast() {}, showDiskAlert() {}, clearDiskStopAlert() {}, run: async () => false };
+  return useContext(AppContext) || { jobs: [], selected: "", loading: false, error: null, toasts: [], settings: null, settingsLoading: false, settingsError: null, provider: null, createModal: "", resourceRevision: 0, jobRevision: 0, jobSaving: false, deferredJobSelection: "", beginJobSave() { return null; }, finishJobSave() { return { current: false, pendingSelection: "" }; }, refresh() {}, selectJob() {}, newJob() {}, go() {}, openCreateModal() {}, closeCreateModal() {}, resourceChanged() {}, notify() {}, dismissToast() {}, showDiskAlert() {}, clearDiskStopAlert() {}, retentionOpen: false, retentionRevision: 0, openRetention() {}, run: async () => false };
 }
 
 function StatusText({ job }) {
@@ -498,7 +508,9 @@ function IconButton({ icon, label, className = "", ...props }) {
 }
 
 function Modal({ title, ariaLabel = title, icon, variant = "", onClose, children, escapeDisabled = false, captureEscape = false }) {
+  const { retentionOpen } = useApp();
   useEffect(() => {
+    if (retentionOpen && variant !== "retention") return;
     if (typeof window === "undefined") return undefined;
     const closeOnEscape = (event) => {
       if (event.key === "Escape" && !escapeDisabled) {
@@ -508,8 +520,14 @@ function Modal({ title, ariaLabel = title, icon, variant = "", onClose, children
     };
     window.addEventListener("keydown", closeOnEscape, captureEscape);
     return () => window.removeEventListener("keydown", closeOnEscape, captureEscape);
-  }, [onClose, escapeDisabled, captureEscape]);
-  return <div className={`neo-modal${captureEscape ? " neo-modal--confirm" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`neo-modal__dialog${variant ? ` neo-modal__dialog--${variant}` : ""}`} role="dialog" aria-modal="true" aria-label={ariaLabel}><header className="neo-modal__header"><div className="neo-modal__title">{icon ? <Icon name={icon} /> : null}<h2>{title}</h2></div><IconButton className="neo-modal__close" icon="close" label="Close" onClick={onClose} /></header><div className="neo-modal__body">{children}</div></section></div>;
+  }, [onClose, escapeDisabled, captureEscape, retentionOpen, variant]);
+  return <div className={`neo-modal${captureEscape ? " neo-modal--confirm" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`neo-modal__dialog${variant ? ` neo-modal__dialog--${variant}` : ""}`} role="dialog" aria-modal="true" aria-label={ariaLabel} onKeyDown={(event) => {
+    if (variant !== "retention" || event.key !== "Tab") return;
+    const controls = [...event.currentTarget.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]')].filter(node => node.offsetParent !== null);
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && globalThis.document.activeElement === first) { event.preventDefault();last?.focus(); }
+    else if (!event.shiftKey && globalThis.document.activeElement === last) { event.preventDefault();first?.focus(); }
+  }}><header className="neo-modal__header"><div className="neo-modal__title">{icon ? <Icon name={icon} /> : null}<h2>{title}</h2></div><IconButton className="neo-modal__close" icon="close" label="Close" onClick={onClose} /></header><div className="neo-modal__body">{children}</div></section></div>;
 }
 
 function DbusNamesConfirmModal({ fields, onCancel, onConfirm }) {
@@ -618,7 +636,7 @@ function JobDetail() {
   const [overrunClearing, setOverrunClearing] = useState(false);
   const [monitorRefreshEpoch, setMonitorRefreshEpoch] = useState(0);
   const lastJobRevision = useRef(app.jobRevision);
-  const loaded = useLoad((signal) => api.jobs.status(name, { signal }), [name]);
+  const loaded = useLoad((signal) => api.jobs.status(name, { signal }), [name, app.resourceRevision]);
   useEffect(() => {
     if (isTransientRequestError(loaded.error)) app.notify(loaded.error);
   }, [app.notify, loaded.error]);
@@ -733,6 +751,7 @@ function JobDetail() {
           <div className="neo-overview-card__call-count"><strong className="neo-overview-card__count">{config.methodCalls?.length ?? job.methodCallCount ?? 0}</strong>
             <span className="neo-overview-card__count-label">CALLS CONFIGURED</span></div>
           <DiskMonitoring value={diskProtection} />
+          {app.provider?.jobMode === "fixed" ? <RetentionControl server={config.database?.server} table={config.database?.table} refreshKey={`${app.resourceRevision}/${app.retentionRevision}/${monitorRefreshEpoch}`} onOpen={() => app.openRetention({ jobName: name })} /> : null}
           {hasSkippedCycles ? <div className="neo-overview-card__overrun"><span>SKIPPED {lastRun.overrunCount}{Number(lastRun.queueSkipped || 0) > 0 ? ` (QUEUE FULL: ${lastRun.queueSkipped})` : ""} · {lastRun.lastOverrunAt || "—"}</span><IconButton icon="delete_sweep" label="Clear skipped cycle monitoring" disabled={overrunClearing} onClick={clearOverrun} /></div> : null}
         </OverviewCard>
         <OverviewCard label="DATABASE" icon="database">
@@ -2090,10 +2109,11 @@ function DatabaseServersModal({ initialEdit = "" }) {
   const stringColumns = dataColumns.filter((column) => column.string || column.kind === "string-value");
   if (mode === "form") return <Modal title={editing ? "Edit Database Server" : "Add Database Server"} icon={editing ? "edit" : "add_circle"} variant="database-form" onClose={resetForm}><Notice error={error} />{databaseEditBlocked && editing ? <p className="neo-message" role="status">{databaseEditBlockMessage}</p> : null}<div className="neo-db-server-form"><Field label="Name" wide><Input value={draft.name} readOnly={Boolean(editing)} onChange={(name) => setDraft({ ...draft, name })} /></Field><div className="neo-db-server-form__host"><Field className="neo-db-server-form__host-field" label="Host"><Input value={draft.host} onChange={(host) => setDraft({ ...draft, host })} /></Field><Field label="Port"><Input type="number" value={draft.port} onChange={(port) => setDraft({ ...draft, port: Number(port) })} /></Field></div><div className="neo-db-server-form__credentials"><Field label="User"><Input value={draft.user} onChange={(user) => setDraft({ ...draft, user })} /></Field><Field label="Password"><Input type="password" value={draft.password} onChange={(password) => setDraft({ ...draft, password })} /></Field></div><button type="button" className="neo-button" onClick={() => { void loadDefaultTables(); }}>Test Connection and Load Tables</button><div className="neo-form-grid"><Field label="Default Table"><div className="neo-combobox neo-default-table-combobox"><Input disabled={!defaultTablesReady} placeholder="Select or enter a default table..." value={draft.defaultTable} onClick={() => setDefaultTableListOpen(true)} onChange={(table) => setDraft({ ...draft, defaultTable: table.toUpperCase(), valueColumn: "", stringValueColumn: "" })} /><IconButton icon={defaultTableListOpen ? "expand_less" : "expand_more"} label="Toggle default table list" disabled={!defaultTablesReady} onClick={() => setDefaultTableListOpen((open) => !open)} />{defaultTableListOpen ? <div className="neo-combobox__list" role="listbox" aria-label="Available default tables">{defaultTables.map((table) => <button type="button" role="option" key={table.name || table} onClick={() => { const defaultTable = String(table.name || table).toUpperCase(); setDefaultTableListOpen(false); setDraft({ ...draft, defaultTable, valueColumn: "", stringValueColumn: "" }); void loadDefaultColumns(defaultTable); }}>{table.name || table}</button>)}</div> : null}</div></Field><Field label="Value Column"><ColumnSelect value={draft.valueColumn} groups={[{ label: "Numeric", columns: numericColumns }]} disabled={defaultColumnSelectionDisabled} onChange={(valueColumn) => setDraft({ ...draft, valueColumn })} /></Field>{productSupportsStringValueColumn ? <Field label="String Value Column (optional)"><ColumnSelect value={draft.stringValueColumn} groups={[{ label: "String", columns: stringColumns }]} disabled={defaultColumnSelectionDisabled} onChange={(stringValueColumn) => setDraft({ ...draft, stringValueColumn })} /></Field> : null}</div></div><footer className="neo-modal__footer"><button className="neo-button" onClick={resetForm}>Cancel</button><button className="neo-button neo-button--primary" disabled={!valid || databaseEditBlocked} title={databaseEditBlocked ? "Stop all Jobs before editing Database settings." : ""} onClick={save}>{editing ? "Update" : "Create"}</button></footer></Modal>;
   const servers = loaded.data?.[0] || [];
-  return <><Modal title="Database Servers" icon="dns" variant="database" onClose={app.closeCreateModal}><Notice error={loaded.error || error} />{databaseEditBlocked ? <p className="neo-message" role="status">{databaseEditBlockMessage}</p> : null}<div className="neo-db-server-card-list">{servers.map((server) => { const health = healthResults[server.name]; return <div className="neo-db-server-card" key={server.name}><div className="neo-db-server-card__info"><div className="neo-db-server-card__name"><Icon name="database" /><strong>{server.name}</strong>{server.name === defaultServer ? <span className="neo-db-server-card__badge neo-db-server-card__badge--default">Default</span> : null}</div><small>{server.host}:{server.port} · {server.user}</small>{health ? <span className={`neo-db-server-status${health === "healthy" ? " neo-db-server-status--healthy" : health === "unhealthy" ? " neo-db-server-status--unhealthy" : ""}`} role="status"><span />{health === "checking" ? "Checking connection…" : health === "healthy" ? "Connection OK" : "Connection failed"}</span> : null}</div><span className="neo-db-server-card__actions">{!fixedProvider ? <IconButton className={`neo-db-server-card__action${server.name === defaultServer ? " neo-db-server-card__action--default" : ""}`} icon="star" label="Set default Database Server" onClick={() => setDefault(server.name)} /> : null}<IconButton className="neo-db-server-card__action" icon="electrical_services" label="Connection Test" onClick={() => test(server.name)} /><IconButton className="neo-db-server-card__action" icon="edit" label="Edit" disabled={databaseEditBlocked} title={databaseEditBlocked ? "Stop all Jobs before editing Database settings." : "Edit"} onClick={() => openEdit(server)} /><IconButton className="neo-db-server-card__action neo-db-server-card__action--danger" icon="delete" label="Delete" disabled={fixedProvider || server.name === defaultServer} onClick={() => setPendingDelete(server.name)} /></span></div>; })}</div><footer className="neo-modal__footer"><button className="neo-button" onClick={app.closeCreateModal}>Close</button>{!fixedProvider ? <button className="neo-button neo-button--primary" onClick={openCreate}><Icon name="add" />Add Server</button> : null}</footer></Modal>{pendingDelete ? <DatabaseServerDeleteConfirmModal name={pendingDelete} onCancel={() => setPendingDelete("")} onConfirm={() => remove(pendingDelete)} /> : null}</>;
+  return <><Modal title="Database Servers" icon="dns" variant="database" onClose={app.closeCreateModal}><Notice error={loaded.error || error} />{databaseEditBlocked ? <p className="neo-message" role="status">{databaseEditBlockMessage}</p> : null}<div className="neo-db-server-card-list">{servers.map((server) => { const health = healthResults[server.name]; return <div className="neo-db-server-card" key={server.name}><div className="neo-db-server-card__info"><div className="neo-db-server-card__name"><Icon name="database" /><strong>{server.name}</strong>{server.name === defaultServer ? <span className="neo-db-server-card__badge neo-db-server-card__badge--default">Default</span> : null}</div><small>{server.host}:{server.port} · {server.user}</small>{health ? <span className={`neo-db-server-status${health === "healthy" ? " neo-db-server-status--healthy" : health === "unhealthy" ? " neo-db-server-status--unhealthy" : ""}`} role="status"><span />{health === "checking" ? "Checking connection…" : health === "healthy" ? "Connection OK" : "Connection failed"}</span> : null}</div><span className="neo-db-server-card__actions">{fixedProvider ? <RetentionControl server={server.name} table={server.defaultTable} disabled={!server.defaultTable} refreshKey={`${app.resourceRevision}/${app.retentionRevision}`} onOpen={() => app.openRetention({ server: server.name, table: server.defaultTable })} /> : null}{!fixedProvider ? <IconButton className={`neo-db-server-card__action${server.name === defaultServer ? " neo-db-server-card__action--default" : ""}`} icon="star" label="Set default Database Server" onClick={() => setDefault(server.name)} /> : null}<IconButton className="neo-db-server-card__action" icon="electrical_services" label="Connection Test" onClick={() => test(server.name)} /><IconButton className="neo-db-server-card__action" icon="edit" label="Edit" disabled={databaseEditBlocked} title={databaseEditBlocked ? "Stop all Jobs before editing Database settings." : "Edit"} onClick={() => openEdit(server)} /><IconButton className="neo-db-server-card__action neo-db-server-card__action--danger" icon="delete" label="Delete" disabled={fixedProvider || server.name === defaultServer} onClick={() => setPendingDelete(server.name)} /></span></div>; })}</div><footer className="neo-modal__footer"><button className="neo-button" onClick={app.closeCreateModal}>Close</button>{!fixedProvider ? <button className="neo-button neo-button--primary" onClick={openCreate}><Icon name="add" />Add Server</button> : null}</footer></Modal>{pendingDelete ? <DatabaseServerDeleteConfirmModal name={pendingDelete} onCancel={() => setPendingDelete("")} onConfirm={() => remove(pendingDelete)} /> : null}</>;
 }
 
 function DataViewer() {
+  const app = useApp();
   const { name = "" } = useParams();
   const loaded = useLoad(async (signal) => {
     const value = await api.jobs.status(name, { signal });
@@ -2101,7 +2121,7 @@ function DataViewer() {
   }, [name]);
   if (loaded.loading && !loaded.data) return <main className="neo-main" aria-label="DBus Collector main"><p className="neo-message">Loading Data Viewer…</p></main>;
   if (loaded.error) return <main className="neo-main" aria-label="DBus Collector main"><Notice error={loaded.error} /></main>;
-  return <DataViewerPage job={name} detail={loaded.data} />;
+  return <DataViewerPage job={name} detail={loaded.data} notify={app.notify} tagPagination={app.provider?.jobMode === "fixed"} />;
 }
 
 function LogsPage() {

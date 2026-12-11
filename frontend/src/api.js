@@ -103,6 +103,11 @@ export const api = {
     call: ({ interfaceId, methodId, inputs, dbusDestination, dbusInterfacePrefix }, options) => send("POST", "/dbus/call", { interfaceId, methodId, inputs, ...(dbusDestination ? { dbusDestination } : {}), ...(dbusInterfacePrefix ? { dbusInterfacePrefix } : {}) }, options),
   },
   db: {
+    retention: {
+      get: (params, options) => get("/db/table/retention", params, options),
+      add: (params, options) => send("POST", "/db/table/retention", params, options),
+      remove: (params, options) => send("DELETE", "/db/table/retention", params, options),
+    },
     servers: {
       list: (options) => request("/db/server/list", options),
       get: (name, options) => get("/db/server", { name }, options),

@@ -668,6 +668,28 @@ test("buildDataViewerRawPageRequest uses cursor boundaries for page movement", (
     );
 });
 
+test("LS Tag pagination keeps each Tag's ordinal page and follows explicit lookahead", () => {
+    const currentBounds = {
+        pageStart: { time: "2026-06-25T05:10:01.001Z", name: "A" },
+        pageEnd: { time: "2026-06-25T05:09:56.100Z", name: "B" },
+        pageBounds: { from: "2026-06-25T05:09:56.100Z", to: "2026-06-25T05:10:01.001Z" },
+    };
+    for (const nextPage of [1, 2, 3, 100]) {
+        assert.deepEqual(buildDataViewerRawPageRequest({ currentPage: 2, nextPage, currentBounds, tagPagination: true }), { page: nextPage });
+    }
+    const selection = buildDataViewerTagSelectionUpdate({ selectedTagNames: ["A"], tagName: "B", currentPage: 3, currentBounds, tagPagination: true });
+    assert.deepEqual(selection.selectedTagNames, ["A", "B"]);
+    assert.deepEqual(selection.rawPageRequest, { page: 3 });
+    assert.equal(selection.preserveChartRanges, true);
+    assert.equal(hasDataViewerRawNextPage({ rowCount: 501, pageSize: 1000, hasMore: true }), true);
+    assert.equal(hasDataViewerRawNextPage({ rowCount: 1000, pageSize: 1000, hasMore: false }), false);
+    const shift = buildDataViewerDefaultChartShiftRawPageUpdate({ currentPage: 2, direction: "backward", backwardScan: true,
+        rowCount: 501, pageSize: 1000, hasMore: true, currentBounds, tagPagination: true });
+    assert.deepEqual(shift.rawPageRequest, { page: 3 });
+    assert.equal(buildDataViewerDefaultChartShiftRawPageUpdate({ currentPage: 2, direction: "backward", backwardScan: true,
+        rowCount: 1000, pageSize: 1000, hasMore: false, tagPagination: true }), null);
+});
+
 test("buildDataViewerDefaultChartShiftRawPageUpdate maps chart movement through raw scan direction", () => {
     const currentBounds = {
         pageStart: { time: "2026-06-01T00:00:00.000Z", name: "sensor.a" },
