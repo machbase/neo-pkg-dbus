@@ -353,6 +353,8 @@ export function buildDataViewerDefaultChartShiftRawPageUpdate({
     pageSize = DEFAULT_DATA_VIEWER_ROWS_PER_TAG,
     rowCount = pageSize,
     forceNextPage = false,
+    hasMore,
+    tagPagination = false,
     currentBounds,
 } = {}) {
     const page = Number(currentPage);
@@ -360,13 +362,14 @@ export function buildDataViewerDefaultChartShiftRawPageUpdate({
     const backward = Boolean(backwardScan);
     const nextPage = direction === "backward" ? (backward ? page + 1 : page - 1) : direction === "forward" ? (backward ? page - 1 : page + 1) : page;
     if (nextPage < 1 || nextPage === page) return null;
-    if (nextPage > page && !hasDataViewerRawNextPage({ rowCount, pageSize, forceOpen: forceNextPage })) return null;
+    if (nextPage > page && !hasDataViewerRawNextPage({ rowCount, pageSize, forceOpen: forceNextPage, hasMore })) return null;
     const rawPageRequest = buildDataViewerRawPageRequest({
         currentPage: page,
         nextPage,
         pageSize,
         currentBounds,
         reason: "page",
+        tagPagination,
     });
     return {
         page: rawPageRequest.page,
@@ -439,8 +442,12 @@ export function buildDataViewerRawPageRequest({
     pageSize = 1,
     currentBounds,
     reason = "page",
+    tagPagination = false,
 } = {}) {
     const page = Math.max(1, Math.floor(Number(nextPage) || 1));
+    // LS applies the same ordinal offset to every Tag. A shared time/name
+    // boundary would skip unread rows when Tags have different rates or ages.
+    if (tagPagination) return { page };
     const previousPage = Math.max(1, Math.floor(Number(currentPage) || 1));
     const safePageSize = Math.max(1, Math.floor(Number(pageSize) || 1));
 
@@ -474,7 +481,8 @@ export function buildDataViewerRawPageRequest({
     };
 }
 
-export function hasDataViewerRawNextPage({ rowCount = 0, pageSize = 1, forceOpen = false } = {}) {
+export function hasDataViewerRawNextPage({ rowCount = 0, pageSize = 1, forceOpen = false, hasMore } = {}) {
+    if (typeof hasMore === "boolean") return hasMore;
     if (forceOpen) return true;
     const safePageSize = Math.max(1, Math.floor(Number(pageSize) || 1));
     return Math.max(0, Math.floor(Number(rowCount) || 0)) >= safePageSize;
@@ -1813,6 +1821,7 @@ export function buildDataViewerTagSelectionUpdate({
     currentPage = 1,
     pageSize,
     currentBounds,
+    tagPagination = false,
 } = {}) {
     const nextSelectedTagNames = toggleSelectedTagName(selectedTagNames, tagName);
     return {
@@ -1823,6 +1832,7 @@ export function buildDataViewerTagSelectionUpdate({
             pageSize: pageSize ?? getDataViewerRawPageSize(nextSelectedTagNames),
             currentBounds,
             reason: "tags",
+            tagPagination,
         }),
         preserveChartRanges: true,
     };

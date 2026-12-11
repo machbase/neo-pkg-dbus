@@ -1,5 +1,7 @@
 'use strict';
 
+const { diskMonitoring } = require('../collector/disk-protection.js');
+
 const path = require('path');
 const { error } = require('../config/errors.js');
 const { loadSettings } = require('../config/settings-loader.js');
@@ -631,8 +633,11 @@ class JobManager {
         const job = this.view(name, config, state, null, index.revision);
         job.methodCallCount = index.methodCallCount;
         job.tagCount = index.tagCount;
+        job.diskStopReason = overview.runtime && overview.runtime.jobs
+          && overview.runtime.jobs[name] && overview.runtime.jobs[name].stopReason || null;
         callback(null, {
           job,
+          diskProtection: diskMonitoring(overview),
           lastRun: this.lsLastRun(overview.runtime && overview.runtime.jobs && overview.runtime.jobs[name]),
         });
       } catch (statusError) { callback(statusError); }
@@ -1411,7 +1416,11 @@ class JobManager {
           this.lsRuntime.ensureRunning((startError) => {
             if (startError) { done(controllerFailure('CONTROLLER_UNAVAILABLE', 'LS collector daemon을 시작하지 못했습니다.', name, 'UNKNOWN', startError.message)); return; }
             this.lsRuntime.start(name, (controlError) => {
-              if (controlError) { done(controllerFailure('CONTROLLER_OPERATION_FAILED', 'LS Job 시작 제어에 실패했습니다.', name, 'STOPPED', controlError.message)); return; }
+              if (controlError) {
+                done(['DISK_LIMIT_REACHED', 'DISK_MEASUREMENT_FAILED'].includes(controlError.code)
+                  ? controlError : controllerFailure('CONTROLLER_OPERATION_FAILED', 'LS Job 시작 제어에 실패했습니다.', name, 'STOPPED', controlError.message));
+                return;
+              }
               this.inspect(name, (_ignored, after) => {
                 if (after.statusError || !['STARTING', 'RUNNING'].includes(after.controllerState)) {
                   done(after.statusError || controllerFailure('CONTROLLER_OPERATION_FAILED', 'LS Job 시작 상태를 확인하지 못했습니다.', name, after.controllerState, after.controllerDetail));

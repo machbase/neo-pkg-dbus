@@ -26,6 +26,21 @@ Policies load_policies(const fs::path &root) {
     auto d = read_json(root / "conf.d/go-collector.json");
     require(d.value("schemaVersion", 0) == 2, "collector policy schemaVersion must be 2");
     Policies p;
+    auto disk = d.value("diskProtection", Json::object());
+    require(disk.is_object(), "diskProtection must be an object");
+    p.disk.enabled = disk.value("enabled", false);
+    p.disk.mode = disk.value("mode", std::string("percent"));
+    p.disk.server = trim(disk.value("server", std::string()));
+    p.disk.limit = disk.value("limit", 90.0);
+    p.disk.interval_ms = integer(disk, "checkIntervalMs", 5000);
+    require(p.disk.mode == "bytes" || p.disk.mode == "percent", "invalid disk protection mode");
+    require(std::isfinite(p.disk.limit) && p.disk.limit > 0 &&
+                (p.disk.mode == "percent" ? p.disk.limit <= 100
+                                         : p.disk.limit <= 9007199254740991.0 &&
+                                               std::floor(p.disk.limit) == p.disk.limit),
+            "invalid disk protection limit");
+    require(p.disk.interval_ms >= 1000 && p.disk.interval_ms <= 3'600'000,
+            "disk checkIntervalMs must be 1000..3600000");
     auto log = d.value("logging", Json::object());
     p.logging.max_bytes = normalized(log, "maxFileBytes", 1'048'576, 65'536, 10'485'760);
     p.logging.max_files = int(normalized(log, "maxFiles", 3, 1, 10));
@@ -116,6 +131,19 @@ unsigned address_bits(const std::string &address) {
         throw std::runtime_error("LS DeviceString data type must be X, B, W, D, or L");
     }
 }
+Server load_server(const fs::path &root, const std::string &name) {
+    auto secrets = read_json(root / "conf.d/go-collector-secrets.json");
+    require(secrets.value("schemaVersion", 0) == 1 && secrets.contains("servers") &&
+                secrets["servers"].is_object(), "collector secret schema is invalid");
+    require(!name.empty() && secrets["servers"].contains(name), "database server secret not found");
+    const auto &server = secrets["servers"][name];
+    Server result{server.value("host", ""), server.value("user", ""),
+                  server.value("password", ""), server.value("defaultTable", ""),
+                  server.value("valueColumn", ""), server.value("stringValueColumn", ""),
+                  int(integer(server, "port", 0))};
+    (void)result.dsn();
+    return result;
+}
 JobConfig load_job(const fs::path &root, const std::string &name) {
     require(valid_job_name(name), "invalid job name");
     auto index_file = root / "conf.d/job-index" / (name + ".json");
@@ -141,15 +169,7 @@ JobConfig load_job(const fs::path &root, const std::string &name) {
     auto database = data.at("database");
     job.database = {database.value("server", ""), database.value("table", ""),
                     database.value("valueColumn", ""), database.value("stringValueColumn", "")};
-    auto secrets = read_json(root / "conf.d/go-collector-secrets.json");
-    require(secrets.value("schemaVersion", 0) == 1 && secrets.contains("servers"),
-            "collector secret schema is invalid");
-    require(secrets["servers"].contains(job.database.server), "database server secret not found");
-    auto server = secrets["servers"][job.database.server];
-    job.server = {server.value("host", ""),        server.value("user", ""),
-                  server.value("password", ""),    server.value("defaultTable", ""),
-                  server.value("valueColumn", ""), server.value("stringValueColumn", ""),
-                  int(integer(server, "port", 0))};
+    job.server = load_server(root, job.database.server);
     if (!job.server.table.empty())
         job.database.table = job.server.table;
     if (!job.server.value_column.empty())

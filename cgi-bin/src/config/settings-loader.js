@@ -28,6 +28,7 @@ function defaultSettings() {
       // requested/applied values; this loader preserves out-of-range integers.
       scheduler: { mode: 'conditional', fifoPriority: 50, nice: -10, gomaxprocs: 0 },
       writer: { queueCapacity: 512, flushMaxRows: 8192, flushIntervalMs: 1000 },
+      diskProtection: { enabled: false, mode: 'percent', limit: 90, checkIntervalMs: 5000 },
       performance: { enabled: true, jobSampleCount: 1000, writerSummaryIntervalMs: 30000, overrunDetailEnabled: true },
     },
   };
@@ -66,6 +67,9 @@ function loadSettings(file) {
         : (value.ls.scheduler && typeof value.ls.scheduler === 'object' && !Array.isArray(value.ls.scheduler)
           ? { ...base.ls.scheduler, ...value.ls.scheduler } : value.ls.scheduler),
       writer: { ...base.ls.writer, ...((value.ls?.writer && typeof value.ls.writer === 'object' && !Array.isArray(value.ls.writer)) ? value.ls.writer : {}) },
+      diskProtection: value.ls?.diskProtection === undefined ? base.ls.diskProtection
+        : (value.ls.diskProtection && typeof value.ls.diskProtection === 'object' && !Array.isArray(value.ls.diskProtection)
+          ? { ...base.ls.diskProtection, ...value.ls.diskProtection } : value.ls.diskProtection),
       performance: { ...base.ls.performance, ...((value.ls?.performance && typeof value.ls.performance === 'object' && !Array.isArray(value.ls.performance)) ? value.ls.performance : {}) },
     },
   });

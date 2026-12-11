@@ -1,11 +1,104 @@
 #include "native_db.hpp"
+#include <spawn.h>
+#include <sys/wait.h>
+#include <csignal>
+extern char **environ;
 namespace collector {
-NativeSql::NativeSql(const Server &server, const Cancellation *cancel)
+fs::path query_database_storage_path(const fs::path &root, const std::string &server) {
+    // A short-lived metadata connection does not hold a table/Appender open.
+    // Re-read secrets and the property on each check, including manual Start.
+    NativeSql sql(load_server(root, server), nullptr, 3);
+    const auto rows = sql.query("SELECT VALUE FROM V$PROPERTY WHERE NAME='DBS_PATH'");
+    require(rows.size() == 1 && rows[0].size() == 1 && rows[0][0],
+            "DBS_PATH metadata is unavailable");
+    return trim(*rows[0][0]);
+}
+fs::path database_storage_path(const fs::path &root, const std::string &server,
+                               const std::function<bool()> &cancelled) {
+    // A driver can wait inside the connection handshake even with its public
+    // timeouts set. Supervise a single short-lived metadata helper instead of
+    // leaving an uncancellable thread/connection in the daemon. No shell,
+    // password argument, temporary reply file or persistent helper is used.
+    int pipes[2];
+    require(pipe2(pipes, O_CLOEXEC) == 0, "cannot create storage discovery pipe");
+    Fd input(pipes[0]), output(pipes[1]);
+    require(fcntl(input.value, F_SETFL, O_NONBLOCK) == 0, "cannot configure storage discovery pipe");
+    struct Actions {
+        posix_spawn_file_actions_t value;
+        Actions() { require(posix_spawn_file_actions_init(&value) == 0, "cannot initialize storage discovery"); }
+        ~Actions() { posix_spawn_file_actions_destroy(&value); }
+    } actions;
+    require(posix_spawn_file_actions_adddup2(&actions.value, output.value, STDOUT_FILENO) == 0 &&
+                posix_spawn_file_actions_addopen(&actions.value, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0 &&
+                posix_spawn_file_actions_addopen(&actions.value, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+            "cannot redirect storage discovery");
+    auto root_text = root.string(), parent = std::to_string(getpid());
+    std::vector<std::string> args{"/proc/self/exe", "--root", root_text, "--parent-pid", parent,
+                                  "--storage-path", server};
+    std::vector<char *> argv;
+    for (auto &arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    struct Child {
+        pid_t pid = -1;
+        ~Child() {
+            if (pid > 0) {
+                kill(pid, SIGKILL);
+                while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            }
+        }
+    } child;
+    pid_t spawned = -1;
+    require(posix_spawn(&spawned, "/proc/self/exe", &actions.value, nullptr, argv.data(), environ) == 0,
+            "cannot start storage discovery");
+    child.pid = spawned;
+    output.reset();
+    const auto deadline = clock_ns() + 5'000'000'000LL;
+    std::string text;
+    auto drain = [&] {
+        char bytes[4096];
+        for (;;) {
+            auto count = read(input.value, bytes, sizeof(bytes));
+            if (count > 0) {
+                text.append(bytes, size_t(count));
+                require(text.size() <= 16384, "storage discovery result is too large");
+            } else {
+                require(count == 0 || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR,
+                        "storage discovery read failed");
+                break;
+            }
+        }
+    };
+    for (;;) {
+        require(!cancelled(), "storage discovery cancelled");
+        require(clock_ns() < deadline, "storage discovery timed out");
+        pollfd fd{input.value, POLLIN, 0};
+        require(poll(&fd, 1, 10) >= 0 || errno == EINTR, "storage discovery wait failed");
+        drain();
+        int status = 0;
+        const auto reaped = waitpid(child.pid, &status, WNOHANG);
+        if (reaped == child.pid) {
+            child.pid = -1;
+            // Drain after reaping too: the child can write/exit between our
+            // first nonblocking read and waitpid.
+            drain();
+            require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "DB storage discovery failed");
+            return Json::parse(text).at("path").get<std::string>();
+        }
+        require(reaped >= 0 || errno == EINTR, "storage discovery exit check failed");
+    }
+}
+NativeSql::NativeSql(const Server &server, const Cancellation *cancel, int timeout_seconds)
     : text_(65536), cancel_(cancel), password_(server.password) {
     try {
         checked(SQLAllocEnv(&env_), "SQLAllocEnv");
         checked(SQLAllocConnect(env_, &connection_), "SQLAllocConnect");
         auto connection = server.dsn();
+        // Only disk discovery opts in. Preserve existing preparation/reader
+        // connection behavior. The discovery caller also enforces a process
+        // deadline because not every handshake phase obeys driver timeouts.
+        if (timeout_seconds > 0)
+            connection += ";CONNECTION_TIMEOUT=" + std::to_string(timeout_seconds) +
+                          ";SOCKET_TIMEOUT=" + std::to_string(timeout_seconds);
         checked(SQLDriverConnect(connection_, nullptr, reinterpret_cast<SQLCHAR *>(connection.data()),
                                  SQL_NTS, nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT),
                 "SQLDriverConnect");

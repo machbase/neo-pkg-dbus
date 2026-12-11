@@ -83,7 +83,11 @@ test('LS runtime은 password 없는 snapshot과 0600 secret을 분리하고 logi
     serverStore: { get(name, callback) { assert.equal(name, 'local'); callback(null, {
       host: '127.0.0.1', port: 5656, user: 'sys', password: 'not-for-snapshot',
     }); } },
-    process: { exec(...args) { calls.push(['exec', args]); return 0; } },
+    process: { exec(...args) {
+      calls.push(['exec', args.slice(0, 3)]);
+      if (args[3]) fs.writeFileSync(args[3], JSON.stringify({ requestId: args[4], ok: true }));
+      return 0;
+    } },
   });
 
   await call((done) => runtime.installPackage(done));

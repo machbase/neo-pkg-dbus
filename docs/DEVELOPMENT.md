@@ -218,3 +218,15 @@ The API base path is `/public/neo-pkg-dbus/cgi-bin/api`. Successful responses us
 Important endpoints include `/settings`, `/job`, `/job/status`, `/job/start`, `/job/stop`, `/job/last-run`, `/job/overrun/reset`, `/job/log`, `/dbus/call`, `/db/*`, and `/log/*`.
 
 For full behavioral and UI contracts, consult `docs/specs/DBUS_SDD.md`, `docs/specs/FE_DESIGN.md`, and `docs/specs/BE_DESIGN.md`.
+
+## LS Data Viewer paging
+
+Rows / tag applies independently to each selected Tag. Page n reads rows
+(n-1)*N through n*N-1 for every Tag, combines those limited pages and displays
+them in the selected time direction. A sparse or empty Tag does not reduce
+another Tag's allowance. The end-page button counts each Tag within the current
+time range and uses `ceil(max(Tag counts)/N)`, with page 1 for an empty range.
+Ordinary page navigation uses lookahead rather than COUNT. Live append or
+Retention can change later pages; a fixed time range does not create a snapshot.
+First/last data anchors use the table's `V$<table>_STAT` metadata. Split-chart
+zoom windows retain their existing full-window reads.

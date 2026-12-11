@@ -10,10 +10,10 @@ export function listTableTags({ job, server, table }) {
   return api.db.tables.tags({ job, server, table });
 }
 
-export function queryTagData({ job, server, table, names, valueColumn, stringValueColumn, direction, from, to, page, pageSize, boundedRange, cursorSide, cursorTime, cursorName, cursorOffset }) {
+export function queryTagData({ job, server, table, names, valueColumn, stringValueColumn, direction, from, to, page, pageSize, rowsPerTag, boundedRange, cursorSide, cursorTime, cursorName, cursorOffset }) {
   return api.db.tables.data({
     job, server, table, names: normalizedNames(names), valueColumn, stringValueColumn,
-    direction, from, to, page: boundedRange ? undefined : page, pageSize, boundedRange,
+    direction, from, to, page: boundedRange ? undefined : page, pageSize, rowsPerTag, boundedRange,
     cursorSide, cursorTime, cursorName, cursorOffset,
   });
 }
@@ -23,10 +23,10 @@ export async function queryTagBoundaryTime({ job, server, table, names, directio
   return (direction === "oldest" ? data?.minTime : data?.maxTime) || null;
 }
 
-export function queryTagDataTotal({ job, server, table, names, valueColumn, stringValueColumn, direction, from, to, pageSize }) {
+export function queryTagDataTotal({ job, server, table, names, valueColumn, stringValueColumn, direction, from, to, pageSize, rowsPerTag }) {
   return api.db.tables.data({
     job, server, table, names: normalizedNames(names), includeTotal: true,
-    valueColumn, stringValueColumn, direction, from, to, pageSize,
+    valueColumn, stringValueColumn, direction, from, to, pageSize, rowsPerTag,
   });
 }
 

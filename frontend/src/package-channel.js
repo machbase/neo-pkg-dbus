@@ -8,6 +8,11 @@ export function isPackageMessage(value) {
       && typeof value.token === "string"
       && value.token.length > 0
       && (!value.active || (Number.isFinite(value.startedAt) && Number.isFinite(value.expiresAt))))
+    || (value.type === "disk-alert"
+      && value.alert && typeof value.alert.reason === "string" && value.alert.reason.length > 0 && value.alert.reason.length <= 2048
+      && typeof value.alert.jobName === "string" && value.alert.jobName.length <= 100
+      && typeof value.alert.eventKey === "string" && value.alert.eventKey.length > 0 && value.alert.eventKey.length <= 4096
+      && typeof value.alert.stopped === "boolean")
     || value.type === "new-job"
     || (value.type === "open-create-modal"
       && (value.target === "dbus-interface" || value.target === "db-server" || /^db-server:[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(value.target)))
@@ -27,6 +32,7 @@ export function createPackageChannel({ enabled, name, onMessage }) {
       refresh() {},
       selectJob() {},
       jobSaveState() {},
+      diskAlert() {},
       newJob() {},
       openCreateModal() {},
       navigate() {},
@@ -78,6 +84,7 @@ export function createPackageChannel({ enabled, name, onMessage }) {
     refresh() { send({ type: "refresh" }); },
     selectJob(name, { sync = false } = {}) { send({ type: "select-job", name, ...(sync ? { sync: true } : {}) }); },
     jobSaveState(state) { send({ type: "job-save-state", ...state }); },
+    diskAlert(alert) { send({ type: "disk-alert", alert }); },
     newJob() { send({ type: "new-job" }); },
     openCreateModal(target) { send({ type: "open-create-modal", target }); },
     navigate(path) { send({ type: "navigate", path }); },

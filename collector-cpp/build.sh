@@ -52,7 +52,7 @@ needs_compile() {
 if needs_compile "$objects/native_bridge.o" src/native_bridge.c src/*.inc; then
   gcc -std=gnu11 "${flags[@]}" "${warnings[@]}" "${includes[@]}" -c src/native_bridge.c -o "$objects/native_bridge.o"
 fi
-for source in model parser timer scheduler logger performance native_db daemon reader writer server; do
+for source in model parser timer scheduler logger performance disk native_db daemon reader writer server; do
   if needs_compile "$objects/$source.o" "src/$source.cpp"; then
     g++ -std=c++17 -pthread "${flags[@]}" "${warnings[@]}" "${includes[@]}" -c "src/$source.cpp" -o "$objects/$source.o"
   fi

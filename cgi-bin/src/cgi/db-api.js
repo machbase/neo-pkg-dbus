@@ -4,6 +4,7 @@ const process = require('process');
 const httpDefault = require('./http.js');
 const { createDataViewer } = require('../db/data-viewer.js');
 const { createMetadataReader } = require('../db/metadata-reader.js');
+const { createRetentionManager } = require('../db/retention-manager.js');
 const {
   DATABASE_PROFILE_LOCK_NAME,
   createDatabaseProfileOperationLock,
@@ -248,6 +249,18 @@ function createDbApi(options) {
       if (kind === 'server-list') {
         if (verb !== 'GET') notAllowed(['GET']);
         else store.list(callback(200));
+        return;
+      }
+      if (kind === 'table-retention') {
+        if (productPolicy?.target !== 'ls') { fail(error('RETENTION_NOT_SUPPORTED', 'Retention management is available in the LS package.')); return; }
+        if (!['GET', 'POST', 'DELETE'].includes(verb)) { notAllowed(['GET', 'POST', 'DELETE']); return; }
+        const params = verb === 'GET' ? query() : body();
+        if (!params) return;
+        const retention = settings.retention || createRetentionManager({
+          cgiRoot: settings.cgiRoot, serverStore: store, clientFactory: settings.clientFactory,
+        });
+        const operation = verb === 'GET' ? 'get' : verb === 'POST' ? 'add' : 'remove';
+        retention[operation](params, callback(verb === 'POST' ? 201 : 200));
         return;
       }
       const definitions = {

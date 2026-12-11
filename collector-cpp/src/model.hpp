@@ -46,7 +46,14 @@ struct LogPolicy {
     int64_t max_bytes = 1024 * 1024, summary_ms = 3'600'000;
     int max_files = 3;
 };
+struct DiskPolicy {
+    bool enabled = false;
+    std::string mode = "percent", server;
+    double limit = 90;
+    int64_t interval_ms = 5000;
+};
 struct Policies {
+    DiskPolicy disk;
     LogPolicy logging;
     int queue_capacity = 512, flush_rows = 8192;
     int64_t flush_ms = 1000, writer_summary_ms = 30'000;
@@ -57,6 +64,7 @@ struct Policies {
     std::vector<std::string> corrections;
 };
 Policies load_policies(const fs::path &root);
+Server load_server(const fs::path &root, const std::string &name);
 JobConfig load_job(const fs::path &root, const std::string &name);
 std::vector<std::string> load_active(const fs::path &root);
 unsigned address_bits(const std::string &address);

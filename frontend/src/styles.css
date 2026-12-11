@@ -566,3 +566,33 @@ summary { cursor: pointer; color: var(--neo-text-secondary); }
 @media (prefers-reduced-motion: reduce) {
   .neo-switch::before, .neo-switch span { transition: none; }
 }
+
+/* Shared DB filesystem figures stay secondary to collection monitoring. */
+.neo-overview-card__call-count { display: flex; min-width: 0; flex-direction: column; align-items: center; gap: 6px; }
+.neo-disk-usage { display: grid; width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 8px; margin: 12px 0 0; font-size: 12px; line-height: 1.5; text-align: left; }
+.neo-disk-usage dt { min-width: 0; color: var(--neo-text-muted); overflow-wrap: anywhere; }
+.neo-disk-usage dd { min-width: 0; margin: 0; color: var(--neo-text-secondary); text-align: right; overflow-wrap: anywhere; }
+.neo-disk-usage .is-warning { color: var(--neo-warning); }
+.neo-disk-usage .is-critical { color: var(--neo-error); }
+.neo-modal__dialog--disk-alert .neo-modal__title > .material-symbols-outlined { color: var(--neo-warning); }
+
+/* Retention uses the shared dialog and the existing compact control sizes. */
+.neo-retention-panel { min-width: 0; }
+.neo-retention-panel > p:not(.neo-message) { color: var(--neo-text-secondary); }
+.neo-retention-panel > .neo-form-grid { margin: 16px 0; }
+.neo-retention-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px 16px; margin: 0 0 16px; }
+.neo-retention-details dt { color: var(--neo-text-muted); }
+.neo-retention-details dd { min-width: 0; margin: 0; color: var(--neo-text); overflow-wrap: anywhere; }
+.neo-retention-period { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 4px; }
+.neo-retention-period > input, .neo-retention-period > select { min-width: 0; width: 100%; }
+.neo-retention-confirm { margin-top: 16px; padding: 16px; border: 1px solid var(--neo-warning); border-radius: var(--neo-radius); }
+
+.neo-retention-period > input[aria-invalid="true"] { border-color: var(--neo-error); }
+.neo-retention-panel .neo-field > small[role="alert"] { color: var(--neo-error); }
+
+.neo-retention-control { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.neo-retention-status { min-width: 0; max-width: 100%; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.neo-retention-status--muted { color: var(--neo-text-muted); }
+.neo-retention-status--applied { color: var(--neo-success); }
+.neo-retention-status--warning { color: var(--neo-warning); }
+.neo-db-server-card__actions .neo-retention-control { flex-direction: column; gap: 0; }

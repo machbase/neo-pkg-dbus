@@ -19,7 +19,7 @@ class NativeSql {
     void checked(SQLRETURN code, const char *operation);
 
   public:
-    explicit NativeSql(const Server &server, const Cancellation *cancel = nullptr);
+    explicit NativeSql(const Server &server, const Cancellation *cancel = nullptr, int timeout_seconds = 0);
     ~NativeSql() { close(); }
     NativeSql(const NativeSql &) = delete;
     void check_cancel() const;
@@ -29,6 +29,9 @@ class NativeSql {
     void prepare_insert(const std::string &query);
     void insert(const std::string &name);
 };
+fs::path query_database_storage_path(const fs::path &root, const std::string &server);
+fs::path database_storage_path(const fs::path &root, const std::string &server,
+                               const std::function<bool()> &cancelled);
 struct TableSchema {
     std::vector<int> kinds;
     std::string primary;

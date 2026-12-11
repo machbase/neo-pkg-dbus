@@ -34,7 +34,15 @@ function run(args, cgiRoot) {
   const externalRoot = externalPath(virtualRoot);
   const binary = path.join(externalRoot, 'bin', 'neo-dbus-collector');
   const command = `exec ${shellQuote(binary)} --root ${shellQuote(externalRoot)} --control ${shellQuote(action)} ${shellQuote(name)}`;
-  return process.exec('@/bin/sh', '-c', command);
+  const replyFile = args && args[2];
+  const requestId = args && args[3];
+  if (replyFile === undefined && requestId === undefined) return process.exec('@/bin/sh', '-c', command);
+  if (!/^[a-z0-9]{12,80}$/.test(requestId || '')
+    || replyFile !== path.join(virtualRoot, 'data', `control-reply-${requestId}.json`)) {
+    throw new Error('Invalid native control reply path or request ID.');
+  }
+  const externalReply = path.join(externalRoot, 'data', `control-reply-${requestId}.json`);
+  return process.exec('@/bin/sh', '-c', `${command} --reply-file ${shellQuote(externalReply)} --request-id ${shellQuote(requestId)}`);
 }
 
 const commonJsModule = typeof module !== 'undefined' && module && module.exports ? module : null;

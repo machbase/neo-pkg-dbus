@@ -22,7 +22,7 @@ function projectTimestamp(rows, timeColumn, sql) {
 }
 
 function call(target, method, ...args) {
-  if ((method === 'data' || method === 'chart' || method === 'stat' || method === 'tags') && args[0]) {
+  if ((method === 'data' || method === 'dataTotal' || method === 'chart' || method === 'stat' || method === 'tags') && args[0]) {
     args[0] = { job: 'line-a', server: 'local-db', table: 'TAG', ...args[0] };
   }
   return rawCall(target, method, ...args).then((value) => {
@@ -96,12 +96,18 @@ function fixture(options) {
       if (sql.includes('_TAG_META') && sql.includes('WHERE')) return settings.hierarchyRows || [];
       if (sql.includes('_TAG_META')) return settings.metaRows || [{ _ID: 1, [primaryColumn]: '%MB3' }, { _ID: 2, [primaryColumn]: '%MB4' }];
       if (sql.includes('MIN(') && sql.includes('MAX(')) {
+        if (Object.prototype.hasOwnProperty.call(settings, 'statRows')) return settings.statRows;
         return [{
           [MIN_TIME_NS_ALIAS]: epochNanoseconds('2026-08-01T00:00:00.000Z'),
           [MAX_TIME_NS_ALIAS]: epochNanoseconds('2026-08-03T00:00:00.000Z'),
         }];
       }
+      if (sql.includes('COUNT(*) AS ROW_COUNT') && sql.includes('GROUP BY')) return settings.tagCounts || [];
       if (sql.includes('COUNT(*) AS ROW_COUNT')) return [{ ROW_COUNT: 42 }];
+      if (settings.tagPageRows && sql.includes('FROM (SELECT /*+ SCAN_')) {
+        const timeColumn = (columns.find((column) => Number(column.FLAG) & 0x1000000) || {}).NAME || 'TIME';
+        return projectTimestamp(settings.tagPageRows({ sql, values }), timeColumn, sql);
+      }
       if (sql.includes('FROM TAG') && sql.includes(`${primaryColumn} IN`) && sql.startsWith(`SELECT ${primaryColumn},`)) {
         const selectedRows = settings.opcuaRows ? settings.opcuaRows({ sql, values }) : [
           { [primaryColumn]: '%MB3', TIME: new Date('2026-08-03T00:00:00.000Z'), VALUE: 12.5, STR_VALUE: null },
@@ -330,8 +336,46 @@ async function testOpcuaViewerReadsSelectedTagTimeBounds() {
     minTime: '2026-08-01T00:00:00.000Z', maxTime: '2026-08-03T00:00:00.000Z',
   });
   const query = source.calls.find((entry) => entry.type === 'query' && entry.sql.includes('MIN('));
-  assert.match(query.sql, /TO_CHAR\(TO_TIMESTAMP\(MIN\(TIME\)\)\) AS __DBUS_MIN_TIME_NS/);
-  assert.match(query.sql, /TO_CHAR\(TO_TIMESTAMP\(MAX\(TIME\)\)\) AS __DBUS_MAX_TIME_NS/);
+  assert.match(query.sql, /TO_CHAR\(TO_TIMESTAMP\(MIN\(MIN_TIME\)\)\) AS __DBUS_MIN_TIME_NS/);
+  assert.match(query.sql, /TO_CHAR\(TO_TIMESTAMP\(MAX\(MAX_TIME\)\)\) AS __DBUS_MAX_TIME_NS/);
+  assert.match(query.sql, /FROM V\$TAG_STAT WHERE NAME IN \(\?, \?\)$/);
+  assert.deepEqual(query.values, ['%MB3', '%MB4']);
+
+  const qualified = fixture({
+    productPolicy: { target: 'ls' },
+    columns: [
+      { NAME: 'SENSOR', TYPE: 5, ID: 0, LENGTH: 100, FLAG: 0x8000000 },
+      { NAME: 'OBSERVED_AT', TYPE: 6, ID: 1, LENGTH: 0, FLAG: 0x1000000 },
+      { NAME: 'VALUE', TYPE: 20, ID: 2, LENGTH: 0, FLAG: 0x2000000 },
+    ],
+    jobRepository: {
+      read(name) {
+        return jobDocument(name, { database: {
+          server: 'local-db', table: 'SYS.TAG', valueColumn: 'VALUE', stringValueColumn: '',
+        } });
+      },
+    },
+  });
+  const qualifiedResult = await rawCall(qualified.viewer, 'stat', {
+    job: 'line-a', server: 'local-db', table: 'SYS.TAG', names: ['%MB3'],
+    primaryColumn: 'SENSOR', timeColumn: 'OBSERVED_AT',
+  });
+  assert.equal(qualifiedResult.minTime, result.minTime);
+  const qualifiedQuery = qualified.calls.find((entry) => entry.type === 'query' && entry.sql.includes('MIN('));
+  assert.match(qualifiedQuery.sql, /FROM SYS\.V\$TAG_STAT WHERE NAME IN \(\?\)$/);
+  assert.doesNotMatch(qualifiedQuery.sql, /MIN\(OBSERVED_AT\)|WHERE SENSOR/);
+  await rejectsCode(rawCall(qualified.viewer, 'stat', {
+    job: 'line-a', server: 'local-db', table: 'SYS.TAG', names: ['%MB3'], timeColumn: 'VALUE',
+  }), 'DB_REQUEST_INVALID');
+
+  const empty = fixture({ productPolicy: { target: 'ls' }, statRows: [{
+    [MIN_TIME_NS_ALIAS]: null, [MAX_TIME_NS_ALIAS]: null,
+  }] });
+  const emptyResult = await rawCall(empty.viewer, 'stat', {
+    job: 'line-a', server: 'local-db', table: 'TAG', names: ['%MB3'],
+  });
+  assert.equal(emptyResult.minTime, null);
+  assert.equal(emptyResult.maxTime, null);
 }
 
 async function testOpcuaViewerUsesEpochTimestampInsteadOfTimezoneLessDbText() {
@@ -384,6 +428,102 @@ async function testOpcuaViewerReadsTheLastRawPageCount() {
   });
 }
 
+async function testLsTagPagination() {
+  const latest = [
+    dataRow('%MB3', '2026-08-03T00:00:05Z', 5),
+    dataRow('%MB3', '2026-08-03T00:00:04Z', 4),
+    dataRow('%MB3', '2026-08-03T00:00:03Z', 3),
+    dataRow('%MB4', '2026-08-02T00:00:00Z', 9),
+  ];
+  const source = fixture({ productPolicy: { target: 'ls' }, tagPageRows: () => latest });
+  const params = {
+    job: 'line-a', names: ['%MB3', '%MB4'], page: 1, pageSize: 4, rowsPerTag: 2,
+    from: '2026-08-01T00:00:00Z', to: '2026-08-04T00:00:00Z',
+  };
+  const page = await call(source.viewer, 'data', params);
+  assert.deepEqual(page.rows.map((row) => [row.name, row.value]), [['%MB3', 5], ['%MB3', 4], ['%MB4', 9]]);
+  assert.equal(page.hasMore, true, 'a sparse Tag must not hide the other Tag’s next page');
+  assert.equal(page.rowsPerTag, 2);
+  assert.equal(page.pageSize, 4);
+  const query = source.calls.find((entry) => entry.sql?.includes('FROM (SELECT'));
+  assert.equal((query.sql.match(/ORDER BY/g) || []).length, 1);
+  assert.equal((query.sql.match(/SCAN_BACKWARD\(TAG\)/g) || []).length, 2);
+  assert.match(query.sql, /LIMIT \?, \? UNION ALL SELECT/);
+  assert.match(query.sql, /\) ORDER BY TIME DESC, NAME ASC$/);
+  assert.doesNotMatch(query.sql, /NAME IN|COUNT\(|_RID/);
+  assert.deepEqual(query.values, ['%MB3', new Date(params.from), new Date(params.to), 0, 3,
+    '%MB4', new Date(params.from), new Date(params.to), 0, 3]);
+  assert.equal(source.calls.some((entry) => entry.sql?.includes('COUNT(')), false);
+
+  const last = fixture({ productPolicy: { target: 'ls' }, tagPageRows: () => [latest[2]] });
+  const finalPage = await call(last.viewer, 'data', { ...params, page: 3 });
+  assert.equal(finalPage.hasMore, false);
+  assert.equal(finalPage.rows.length, 1);
+  assert.deepEqual(last.calls.find((entry) => entry.sql?.includes('FROM (SELECT')).values.slice(-2), [4, 3]);
+  const empty = fixture({ productPolicy: { target: 'ls' }, tagPageRows: () => [] });
+  assert.equal((await call(empty.viewer, 'data', { ...params, page: 100 })).hasMore, false);
+
+  const oldest = fixture({ productPolicy: { target: 'ls' }, tagPageRows: () => latest.slice().reverse() });
+  const forward = await call(oldest.viewer, 'data', { ...params, direction: 'oldest', page: 2 });
+  assert.equal(forward.hasMore, true);
+  const forwardSql = oldest.calls.find((entry) => entry.sql?.includes('FROM (SELECT'));
+  assert.match(forwardSql.sql, /SCAN_FORWARD\(TAG\)/);
+  assert.match(forwardSql.sql, /ORDER BY TIME ASC, NAME ASC$/);
+  assert.deepEqual(forwardSql.values.slice(-2), [2, 3]);
+  await rejectsCode(call(source.viewer, 'data', { ...params, rowsPerTag: 0 }), 'DB_REQUEST_INVALID');
+  await rejectsCode(call(source.viewer, 'data', { ...params, rowsPerTag: 500001 }), 'DB_REQUEST_INVALID');
+  await rejectsCode(call(source.viewer, 'data', {
+    ...params, cursorSide: 'next', cursorTime: params.to, cursorName: '%MB3',
+  }), 'DB_REQUEST_INVALID');
+
+  const specialName = "A' UNION SELECT --";
+  const custom = fixture({
+    productPolicy: { target: 'ls' },
+    serverStore: { get(name, callback) { callback(null, {
+      name, host: '127.0.0.1', port: 5656, user: 'sys', password: 'secret',
+      defaultTable: 'SYS.TAG', valueColumn: 'VALUE', stringValueColumn: 'STR_VALUE',
+    }); } },
+    columns: [
+      { NAME: 'SENSOR', TYPE: 5, ID: 0, LENGTH: 100, FLAG: 0x8000000 },
+      { NAME: 'OBSERVED_AT', TYPE: 6, ID: 1, FLAG: 0x1000000 },
+      { NAME: 'VALUE', TYPE: 20, ID: 2, FLAG: 0x2000000 },
+      { NAME: 'STR_VALUE', TYPE: 5, ID: 3, FLAG: 0 },
+    ],
+    tagPageRows: () => [{ SENSOR: specialName, OBSERVED_AT: new Date(params.from), VALUE: 1, STR_VALUE: 'ready' }],
+  });
+  const customPage = await call(custom.viewer, 'data', { ...params, table: 'SYS.TAG', names: [specialName] });
+  assert.deepEqual(customPage.columns, { primary: 'SENSOR', time: 'OBSERVED_AT', numericValue: 'VALUE', stringValue: 'STR_VALUE' });
+  assert.deepEqual(customPage.rows, [{ name: specialName, time: new Date(params.from).toISOString(), value: 1, stringValue: 'ready' }]);
+  const customSql = custom.calls.find((entry) => entry.sql?.includes('FROM (SELECT'));
+  assert.match(customSql.sql, /FROM SYS.TAG WHERE SENSOR = \?/);
+  assert.match(customSql.sql, /ORDER BY OBSERVED_AT DESC, SENSOR ASC$/);
+  assert.equal(customSql.values[0], specialName);
+  assert.equal(customSql.sql.includes(specialName), false, 'Tag names must stay bound even inside UNION');
+}
+
+async function testLsLastPageUsesLargestTagCount() {
+  for (const [counts, expectedTotal, expectedLast] of [
+    [[1200, 700], 1900, 3], [[1000, 1], 1001, 2], [[0, 700], 700, 2], [[], 0, 1],
+  ]) {
+    const source = fixture({ productPolicy: { target: 'ls' },
+      tagCounts: counts.map((count, i) => ({ TAG_NAME: i ? '%MB4' : '%MB3', ROW_COUNT: String(count) })),
+    });
+    const result = await call(source.viewer, 'dataTotal', {
+      names: ['%MB3', '%MB4'], rowsPerTag: 500, pageSize: 1000,
+      from: '2026-08-01T00:00:00Z', to: '2026-08-04T00:00:00Z',
+    });
+    assert.equal(result.total, expectedTotal);
+    assert.equal(result.lastPage, expectedLast);
+    assert.equal(result.rowsPerTag, 500);
+    assert.equal(result.pageSize, 1000);
+    const query = source.calls.find((entry) => entry.sql?.includes('COUNT('));
+    assert.match(query.sql, /GROUP BY NAME$/);
+    assert.match(query.sql, /TIME >= \? AND TIME <= \?/);
+  }
+  const badCount = fixture({ productPolicy: { target: 'ls' }, tagCounts: [{ ROW_COUNT: '9007199254740993' }] });
+  await rejectsCode(call(badCount.viewer, 'dataTotal', { names: ['%MB3'], rowsPerTag: 500 }), 'DB_REQUEST_INVALID');
+}
+
 async function run() {
   testRowsCloseExactlyOnce();
   await testQueryFailureClosesConnection();
@@ -393,6 +533,8 @@ async function run() {
   await testOpcuaViewerUsesEpochTimestampInsteadOfTimezoneLessDbText();
   await testOpcuaViewerRawPageUsesOneSharedPage();
   await testOpcuaViewerReadsTheLastRawPageCount();
+  await testLsTagPagination();
+  await testLsLastPageUsesLargestTagCount();
   const connected = fixture();
   assert.deepEqual(await call(connected.viewer, 'connect', { server: 'local-db' }), {
     server: 'local-db', connected: true, host: '127.0.0.1', port: 5656, user: 'sys',
@@ -448,6 +590,40 @@ async function run() {
     server: 'local-db', table: 'TAG', tags: [{ id: null, name: 'OTHER-JOB-TAG', treePath: ['Call 1', 'OTHER-JOB-TAG'] }], assetHierarchy: null, limited: false, limit: 1,
   });
   assert.equal(lsScopedTags.calls.some((entry) => entry.type === 'query'), false, 'LS Tag 목록은 shared table metadata를 읽지 않습니다.');
+
+  // Large Jobs retain first-seen order and the original Call grouping even
+  // when the same trimmed name appears in another output group or Call.
+  const largeLsNames = Array.from({ length: 4096 }, (_, index) => `MB${index}`);
+  const largeLsTags = fixture({
+    productPolicy: { target: 'ls' },
+    jobRepository: {
+      read(name) {
+        return jobDocument(name, {
+          methodCalls: [
+            { name: ' First ', outputSelections: [
+              { tags: [{ name: ' MB0 ' }, { name: '' }, null, ...largeLsNames.map((tagName) => ({ name: tagName }))] },
+              { tags: [{ name: 'MB4095' }, { name: '__proto__' }] },
+            ] },
+            { id: 'second', tags: [{ name: 'MB0' }, { name: '__proto__' }, { name: 'constructor' }, { name: ' 한국어 ' }] },
+          ],
+        });
+      },
+    },
+  });
+  const largeLsResult = await call(largeLsTags.viewer, 'tags', { job: 'line-a' });
+  const expectedLargeLsTags = [
+    ...largeLsNames.map((name) => ({ id: null, name, treePath: ['First', name] })),
+    { id: null, name: '__proto__', treePath: ['First', '__proto__'] },
+    { id: null, name: 'constructor', treePath: ['second', 'constructor'] },
+    { id: null, name: '한국어', treePath: ['second', '한국어'] },
+  ];
+  assert.deepEqual(largeLsResult.tags, expectedLargeLsTags);
+  assert.equal(largeLsResult.limit, 4099);
+  assert.equal(largeLsResult.limited, false);
+  const limitedLargeLsResult = await call(largeLsTags.viewer, 'tags', { job: 'line-a', limit: '4097' });
+  assert.deepEqual(limitedLargeLsResult.tags, expectedLargeLsTags.slice(0, 4097));
+  assert.equal(limitedLargeLsResult.limited, true);
+  assert.equal(largeLsTags.calls.some((entry) => entry.type === 'query'), false);
 
   const alternateRoles = fixture({
     columns: [

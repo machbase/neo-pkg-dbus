@@ -141,10 +141,10 @@ function buildCalendarDays(year, month) {
     return cells;
 }
 
-function ResultPagination({ page, pageSize, rowCount, loading, endLoading, forceNextPage = false, rowsPerTag, onRowsPerTagChange, onPage, onEndPage }) {
+function ResultPagination({ page, pageSize, rowCount, loading, endLoading, forceNextPage = false, hasMore, rowsPerTag, onRowsPerTagChange, onPage, onEndPage }) {
     const [value, setValue] = useState(String(page));
     const [rowsPerTagValue, setRowsPerTagValue] = useState(String(rowsPerTag));
-    const hasNextPage = hasDataViewerRawNextPage({ rowCount, pageSize, forceOpen: forceNextPage });
+    const hasNextPage = hasDataViewerRawNextPage({ rowCount, pageSize, forceOpen: forceNextPage, hasMore });
 
     useEffect(() => {
         setValue(String(page));
@@ -931,7 +931,7 @@ function TagEChart({ series, timeFormat, timeZone, timeRange, displayRange, seri
     );
 }
 
-export default function DataViewerPage({ job = "", detail, embedded = false, notify = NOOP_NOTIFY }) {
+export default function DataViewerPage({ job = "", detail, embedded = false, tagPagination = false, notify = NOOP_NOTIFY }) {
     const navigate = useNavigate();
     const collector = job ? { id: job } : null;
     const config = detail?.config || {};
@@ -1005,6 +1005,12 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
     const chartRequestRef = useRef(0);
     const endPageRequestRef = useRef(0);
     const splitRangeRequestRef = useRef(0);
+    // Invalidate the response and release its UI lock together. A stale request must
+    // neither change a newer selection nor leave paging controls disabled.
+    const cancelEndPageRequest = useCallback(() => {
+        endPageRequestRef.current += 1;
+        setEndLoading(false);
+    }, []);
     const selectedTagKey = selectedTagNames.join("\n");
     const rawPageSize = useMemo(() => getDataViewerRawPageSize(selectedTagNames, rawRowsPerTag), [rawRowsPerTag, selectedTagNames]);
 
@@ -1069,7 +1075,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
         if (next.join("\n") !== selectedTagKey) {
             rowsRequestRef.current += 1;
             chartRequestRef.current += 1;
-            endPageRequestRef.current += 1;
+            cancelEndPageRequest();
             setSelectedTagNames(next);
             setRawPageRequest(buildDataViewerRawPageRequest({
                 currentPage: resultPage,
@@ -1077,9 +1083,10 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 pageSize: getDataViewerRawPageSize(next, rawRowsPerTag),
                 currentBounds: rawPageBounds,
                 reason: "tags",
+                tagPagination,
             }));
         }
-    }, [rawPageBounds, rawRowsPerTag, resultPage, selectableRows, selectedTagKey, selectedTagNames]);
+    }, [cancelEndPageRequest, rawPageBounds, rawRowsPerTag, resultPage, selectableRows, selectedTagKey, selectedTagNames, tagPagination]);
 
     useEffect(() => {
         const selected = new Set(selectedTagNames);
@@ -1104,11 +1111,11 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
 
     useEffect(() => {
         rowsRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         setRawPageBounds(null);
         setRawPageRequest({ page: 1 });
         setResultPage(1);
-    }, [job]);
+    }, [cancelEndPageRequest, job]);
 
     const moveRawPage = useCallback((nextPage) => {
         const request = buildDataViewerRawPageRequest({
@@ -1117,11 +1124,13 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
             pageSize: rawPageSize,
             currentBounds: rawPageBounds,
             reason: "page",
+            tagPagination,
         });
         rowsRequestRef.current += 1;
+        cancelEndPageRequest();
         setRawPageRequest(request);
         setResultPage(request.page);
-    }, [rawPageBounds, rawPageSize, resultPage]);
+    }, [cancelEndPageRequest, rawPageBounds, rawPageSize, resultPage, tagPagination]);
 
     const handleRowsPerTagChange = useCallback((value) => {
         const update = buildDataViewerRawRowsPerTagChange({
@@ -1133,13 +1142,13 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
 
         rowsRequestRef.current += 1;
         chartRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         setRawRowsPerTag(update.rowsPerTag);
         setRawPageBounds(null);
         setRawPageRequest(update.rawPageRequest);
         setResultPage(update.page);
         return update.rowsPerTag;
-    }, [rawRowsPerTag, selectedTagNames]);
+    }, [cancelEndPageRequest, rawRowsPerTag, selectedTagNames]);
 
     const filteredTagRows = useMemo(() => {
         const q = tagFilter.trim().toLowerCase();
@@ -1245,16 +1254,17 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
     const handleTagSelectionChange = useCallback((tagName) => {
         rowsRequestRef.current += 1;
         chartRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         const update = buildDataViewerTagSelectionUpdate({
             selectedTagNames,
             tagName,
             currentPage: resultPage,
             currentBounds: rawPageBounds,
+            tagPagination,
         });
         setSelectedTagNames(update.selectedTagNames);
         setRawPageRequest(update.rawPageRequest);
-    }, [rawPageBounds, resultPage, selectedTagNames]);
+    }, [cancelEndPageRequest, rawPageBounds, resultPage, selectedTagNames, tagPagination]);
 
     const handleCreateSplitChart = useCallback((tagNames) => {
         const nextGroups = buildDataViewerSplitGroups({
@@ -1415,11 +1425,11 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
         if (appliedPinKeyRef.current === pinKey) return;
         appliedPinKeyRef.current = pinKey;
         rowsRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         setRawPageBounds(null);
         setRawPageRequest({ page: 1 });
         setResultPage(1);
-    }, [pinKey]);
+    }, [cancelEndPageRequest, pinKey]);
 
     const fetchRows = useCallback(async () => {
         const requestId = rowsRequestRef.current + 1;
@@ -1465,6 +1475,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 to: rawPageRequest?.to ?? queryTo,
                 page: rawPageRequest?.boundedRange ? undefined : requestPage,
                 pageSize: rawPageSize,
+                rowsPerTag: tagPagination && !rawPageRequest?.boundedRange ? rawRowsPerTag : undefined,
                 boundedRange: rawPageRequest?.boundedRange,
                 cursorSide: rawPageRequest?.cursorSide,
                 cursorTime: rawPageRequest?.cursorTime,
@@ -1490,7 +1501,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 setLoading(false);
             }
         }
-    }, [backwardScan, canQuery, dbServer, dbTable, notify, pinKey, pinnedRange, rawPageRequest, rawPageSize, resultPage, selectedTagNames, stringValueColumn, valueColumn]);
+    }, [backwardScan, canQuery, dbServer, dbTable, notify, pinKey, pinnedRange, rawPageRequest, rawPageSize, rawRowsPerTag, resultPage, selectedTagNames, stringValueColumn, tagPagination, valueColumn]);
 
     useEffect(() => {
         fetchRows();
@@ -1646,7 +1657,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
     const resultHeading = getResultHeading(mode);
     const handleScanDirectionChange = (nextBackwardScan) => {
         rowsRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         setBackwardScan(nextBackwardScan);
         setRawPageBounds(null);
         setRawPageRequest({ page: 1 });
@@ -1737,7 +1748,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
             setChartViewRanges({});
             setChartNavigatorRanges({});
             rowsRequestRef.current += 1;
-            endPageRequestRef.current += 1;
+            cancelEndPageRequest();
             setRange(next);
             setRawPageBounds(null);
             setRawPageRequest({ page: 1 });
@@ -1750,7 +1761,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
     const handleRefreshRange = async () => {
         chartRequestRef.current += 1;
         rowsRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         setChartViewRanges({});
         setChartNavigatorRanges({});
         setRawPageBounds(null);
@@ -1824,6 +1835,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 from: queryFrom,
                 to: queryTo,
                 pageSize: rawPageSize,
+                rowsPerTag: tagPagination ? rawRowsPerTag : undefined,
             });
             if (endPageRequestRef.current !== requestId) return;
             const lastPage = Number(data?.lastPage || 1);
@@ -1834,6 +1846,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 pageSize: rawPageSize,
                 currentBounds: rawPageBounds,
                 reason: "page",
+                tagPagination,
             });
             setRawPageRequest(request);
             setResultPage(request.page);
@@ -1890,7 +1903,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
         }
 
         rowsRequestRef.current += 1;
-        endPageRequestRef.current += 1;
+        cancelEndPageRequest();
         chartRequestRef.current += 1;
         const splitRequestId = splitRangeRequestRef.current + 1;
         splitRangeRequestRef.current = splitRequestId;
@@ -1945,12 +1958,15 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                 pageSize: rawPageSize,
                 rowCount: result.rows.length,
                 forceNextPage: Boolean(rawPageRequest?.boundedRange),
+                hasMore: result.hasMore,
+                tagPagination,
                 currentBounds: rawPageBounds,
             });
             if (!update) {
                 return;
             }
             rowsRequestRef.current += 1;
+            cancelEndPageRequest();
             setChartError("");
             setChartViewRanges((current) => {
                 const { default: _defaultRange, ...next } = current;
@@ -2240,7 +2256,7 @@ export default function DataViewerPage({ job = "", detail, embedded = false, not
                                         {loading && <div className="empty-state">Loading...</div>}
                                         {showNoDataMessage && <div className="empty-state" aria-live="polite">{DATA_VIEWER_NO_DATA_MESSAGE}</div>}
                                     </div>
-                                    <ResultPagination page={resultPage} pageSize={rawPageSize} rowCount={result.rows.length} loading={loading} endLoading={endLoading} forceNextPage={Boolean(rawPageRequest?.boundedRange)} rowsPerTag={rawRowsPerTag} onRowsPerTagChange={handleRowsPerTagChange} onPage={moveRawPage} onEndPage={handleEndPage} />
+                                    <ResultPagination page={resultPage} pageSize={rawPageSize} rowCount={result.rows.length} loading={loading} endLoading={endLoading} forceNextPage={Boolean(rawPageRequest?.boundedRange)} hasMore={result.hasMore} rowsPerTag={rawRowsPerTag} onRowsPerTagChange={handleRowsPerTagChange} onPage={moveRawPage} onEndPage={handleEndPage} />
                                 </div>
                             )}
                             {canQuery && mode === "chart" && (

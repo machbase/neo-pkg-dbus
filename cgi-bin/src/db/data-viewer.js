@@ -433,6 +433,9 @@ function createDataViewer(options) {
       }
     }
     const tagEntries = [];
+    // Keep the first Call/tree path without rescanning every prior Tag on each
+    // viewer request. Large LS Jobs commonly contain thousands of Tag names.
+    const seenTagNames = new Set();
     document.methodCalls.forEach((call, callIndex) => {
       const callLabel = String(call?.name || call?.id || `Call ${callIndex + 1}`).trim() || `Call ${callIndex + 1}`;
       const groups = Array.isArray(call.outputSelections)
@@ -440,7 +443,8 @@ function createDataViewer(options) {
         : [call.tags || []];
       groups.flat().forEach((tag) => {
         const tagName = String(tag?.name || '').trim();
-        if (tagName && !tagEntries.some((item) => item.name === tagName)) {
+        if (tagName && !seenTagNames.has(tagName)) {
+          seenTagNames.add(tagName);
           tagEntries.push({ name: tagName, treePath: [callLabel, tagName] });
         }
       });
@@ -557,6 +561,65 @@ function createDataViewer(options) {
       page: parsed.page,
       pageSize: parsed.pageSize,
       rows: ordered.map((row) => mapViewerRow(row, primary, numeric, stringValue)).filter(Boolean),
+    };
+  }
+
+  function perTagPageSize(params, parsed) {
+    return positiveInteger(params.rowsPerTag, 500, Math.floor(MAX_TOTAL_ROWS / parsed.names.length), 'rowsPerTag');
+  }
+
+  function tagPage(connection, server, selectedJob, params) {
+    const parsed = opcuaPageParams(params, selectedJob);
+    if (parsed.cursorSide) throw invalid('Tag pages use page and rowsPerTag rather than a shared cursor.');
+    const rowsPerTag = perTagPageSize(params, parsed);
+    const value = metadata(connection, selectedJob.database.table, server.user);
+    const primary = roleColumn(value.columns, params.primaryColumn, 'primaryKey', 'primaryColumn');
+    const time = roleColumn(value.columns, params.timeColumn, 'basetime', 'timeColumn');
+    const numeric = column(value.columns, selectedJob.database.valueColumn, null, (item) => item.numeric, 'valueColumn');
+    const stringValue = selectedJob.database.stringValueColumn ? column(
+      value.columns, selectedJob.database.stringValueColumn, null,
+      (item) => item.string && !item.primaryKey, 'stringValueColumn',
+    ) : null;
+    const scan = parsed.direction === 'oldest' ? 'SCAN_FORWARD' : 'SCAN_BACKWARD';
+    const order = parsed.direction === 'oldest' ? 'ASC' : 'DESC';
+    const offset = (parsed.page - 1) * rowsPerTag;
+    const fields = [primary.name, time.name, numeric.name];
+    if (stringValue) fields.push(stringValue.name);
+    const values = [];
+    const branches = parsed.names.map((name) => {
+      const clauses = [`${primary.name} = ?`];
+      values.push(name);
+      if (parsed.from) { clauses.push(`${time.name} >= ?`); values.push(parsed.from); }
+      if (parsed.to) { clauses.push(`${time.name} <= ?`); values.push(parsed.to); }
+      // One lookahead row per Tag keeps sparse pages navigable without COUNT.
+      values.push(offset, rowsPerTag + 1);
+      return `SELECT /*+ ${scan}(${value.target.tableName}) */ ${fields.join(', ')} `
+        + `FROM ${value.target.table} WHERE ${clauses.join(' AND ')} LIMIT ?, ?`;
+    });
+    const selected = [primary.name, timeAsNanoseconds(time.name, TIME_NS_ALIAS), numeric.name];
+    if (stringValue) selected.push(stringValue.name);
+    // The only sort sees the already limited pages, never all retained rows.
+    const fetched = rowsOf(connection.query(
+      `SELECT ${selected.join(', ')} FROM (${branches.join(' UNION ALL ')}) `
+      + `ORDER BY ${time.name} ${order}, ${primary.name} ASC`,
+      ...values,
+    ));
+    const counts = new Map();
+    let hasMore = false;
+    const pageRows = [];
+    fetched.forEach((row) => {
+      const name = String(rowValue(row, primary.name));
+      const count = (counts.get(name) || 0) + 1;
+      counts.set(name, count);
+      if (count > rowsPerTag) { hasMore = true; return; }
+      const mapped = mapViewerRow(row, primary, numeric, stringValue);
+      if (mapped) pageRows.push(mapped);
+    });
+    return {
+      server: server.name, job: selectedJob.name, table: value.target.table,
+      columns: { primary: primary.name, time: time.name, numericValue: numeric.name, stringValue: stringValue ? stringValue.name : null },
+      names: parsed.names, direction: parsed.direction, page: parsed.page,
+      rowsPerTag, pageSize: rowsPerTag * parsed.names.length, rows: pageRows, hasMore,
     };
   }
 
@@ -702,7 +765,11 @@ function createDataViewer(options) {
       let selectedJob;
       try { selectedJob = jobDataRequest(params); } catch (failure) { callback(failure); return; }
       if (hasOpcuaPaging(params)) {
-        withServer(selectedJob.database.server, (connection, server) => opcuaPage(connection, server, selectedJob, params), callback);
+        const perTag = jobScopedTags && params.rowsPerTag !== undefined
+          && params.boundedRange !== true && params.boundedRange !== 'true';
+        withServer(selectedJob.database.server, (connection, server) => (
+          perTag ? tagPage(connection, server, selectedJob, params) : opcuaPage(connection, server, selectedJob, params)
+        ), callback);
         return;
       }
       let parsed;
@@ -794,12 +861,15 @@ function createDataViewer(options) {
       try { selectedJob = jobDataRequest(params); } catch (failure) { callback(failure); return; }
       withServer(selectedJob.database.server, (connection, server) => {
         const value = metadata(connection, selectedJob.database.table, server.user);
-        const primary = roleColumn(value.columns, params.primaryColumn, 'primaryKey', 'primaryColumn');
-        const time = roleColumn(value.columns, params.timeColumn, 'basetime', 'timeColumn');
+        // Preserve role validation, but use the engine's fixed STAT columns
+        // rather than aggregating every stored row in the selected Tags.
+        roleColumn(value.columns, params.primaryColumn, 'primaryKey', 'primaryColumn');
+        roleColumn(value.columns, params.timeColumn, 'basetime', 'timeColumn');
+        const statTable = `${value.target.tableUser ? `${value.target.tableUser}.` : ''}V$${value.target.tableName}_STAT`;
         const rows = rowsOf(connection.query(
-          `SELECT TO_CHAR(TO_TIMESTAMP(MIN(${time.name}))) AS ${MIN_TIME_NS_ALIAS}, `
-          + `TO_CHAR(TO_TIMESTAMP(MAX(${time.name}))) AS ${MAX_TIME_NS_ALIAS} FROM ${value.target.table} `
-          + `WHERE ${primary.name} IN (${selectedJob.names.map(() => '?').join(', ')})`,
+          `SELECT TO_CHAR(TO_TIMESTAMP(MIN(MIN_TIME))) AS ${MIN_TIME_NS_ALIAS}, `
+          + `TO_CHAR(TO_TIMESTAMP(MAX(MAX_TIME))) AS ${MAX_TIME_NS_ALIAS} FROM ${statTable} `
+          + `WHERE NAME IN (${selectedJob.names.map(() => '?').join(', ')})`,
           ...selectedJob.names,
         ));
         const row = rows[0] || {};
@@ -828,6 +898,28 @@ function createDataViewer(options) {
         const values = parsed.names.slice();
         if (parsed.from) { clauses.push(`${time.name} >= ?`); values.push(parsed.from); }
         if (parsed.to) { clauses.push(`${time.name} <= ?`); values.push(parsed.to); }
+        if (jobScopedTags && params.rowsPerTag !== undefined) {
+          const rowsPerTag = perTagPageSize(params, parsed);
+          const rows = rowsOf(connection.query(
+            `SELECT ${primary.name} AS TAG_NAME, COUNT(*) AS ROW_COUNT FROM ${value.target.table} `
+            + `WHERE ${clauses.join(' AND ')} GROUP BY ${primary.name}`,
+            ...values,
+          ));
+          let total = 0;
+          let maximum = 0;
+          rows.forEach((row) => {
+            const count = Number(rowValue(row, 'ROW_COUNT'));
+            if (!Number.isSafeInteger(count) || count < 0) throw invalid('row count를 읽을 수 없습니다.');
+            total += count;
+            maximum = Math.max(maximum, count);
+          });
+          if (!Number.isSafeInteger(total)) throw invalid('row count를 읽을 수 없습니다.');
+          return {
+            server: server.name, job: selectedJob.name, table: value.target.table,
+            names: parsed.names, total, rowsPerTag, pageSize: rowsPerTag * parsed.names.length,
+            lastPage: Math.max(1, Math.ceil(maximum / rowsPerTag)),
+          };
+        }
         const rows = rowsOf(connection.query(
           `SELECT COUNT(*) AS ROW_COUNT FROM ${value.target.table} WHERE ${clauses.join(' AND ')}`,
           ...values,

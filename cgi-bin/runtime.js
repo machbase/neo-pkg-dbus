@@ -832,11 +832,36 @@ var require_server_store = __commonJS({
   }
 });
 
+// cgi-bin/src/config/byte-size.js
+var require_byte_size = __commonJS({
+  "cgi-bin/src/config/byte-size.js"(exports2, module2) {
+    "use strict";
+    var { error } = require_errors();
+    function parseByteSize(value) {
+      let bytes = value;
+      if (typeof value === "string") {
+        const match = /^([0-9]+)\s*([KMG])?$/i.exec(value.trim());
+        if (match) {
+          const amount = Number(match[1]);
+          const power = { K: 1, M: 2, G: 3 }[(match[2] || "").toUpperCase()] || 0;
+          bytes = Number.isSafeInteger(amount) ? amount * 1024 ** power : NaN;
+        } else bytes = NaN;
+      }
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+        throw error("SETTINGS_INVALID", 'Byte \uD55C\uB3C4\uB294 \uC591\uC758 \uC815\uC218 \uB610\uB294 "512M", "2G" \uD615\uC2DD\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4. K/M/G\uB294 1024 \uAE30\uC900\uC785\uB2C8\uB2E4.');
+      }
+      return bytes;
+    }
+    module2.exports = { parseByteSize };
+  }
+});
+
 // cgi-bin/src/config/settings-validator.js
 var require_settings_validator = __commonJS({
   "cgi-bin/src/config/settings-validator.js"(exports2, module2) {
     "use strict";
     var { error } = require_errors();
+    var { parseByteSize } = require_byte_size();
     var MAX_WRITER_QUEUE_CAPACITY = 2147483647;
     function positiveInteger(value) {
       return Number.isInteger(value) && value > 0;
@@ -858,11 +883,22 @@ var require_settings_validator = __commonJS({
       const writer = value?.writer;
       const scheduler = value?.scheduler === void 0 ? { mode: "conditional", fifoPriority: 50, nice: -10, gomaxprocs: 0 } : value.scheduler;
       const performance = value?.performance;
+      const disk = value?.diskProtection === void 0 ? { enabled: false, mode: "percent", limit: 90, checkIntervalMs: 5e3 } : value.diskProtection;
+      const diskLimit = disk?.mode === "bytes" ? parseByteSize(disk.limit) : disk?.limit;
+      if (!disk || typeof disk !== "object" || Array.isArray(disk) || typeof disk.enabled !== "boolean" || !["bytes", "percent"].includes(disk.mode) || !Number.isFinite(diskLimit) || diskLimit <= 0 || (disk.mode === "percent" ? diskLimit > 100 : !Number.isSafeInteger(diskLimit)) || !Number.isSafeInteger(disk.checkIntervalMs) || disk.checkIntervalMs < 1e3 || disk.checkIntervalMs > 36e5) {
+        throw error("SETTINGS_INVALID", "LS diskProtection \uC124\uC815\uC774 \uC798\uBABB\uB418\uC5C8\uC2B5\uB2C8\uB2E4. mode, limit, checkIntervalMs\uB97C \uD655\uC778\uD558\uC2ED\uC2DC\uC624.");
+      }
       if (!value || typeof value !== "object" || Array.isArray(value) || !interval || typeof interval !== "object" || Array.isArray(interval) || typeof interval.useTaskCycle !== "boolean" || !timer || typeof timer !== "object" || Array.isArray(timer) || typeof timer.showAbsoluteTimerOption !== "boolean" || typeof timer.defaultUseAbsoluteTimer !== "boolean" || !scheduler || typeof scheduler !== "object" || Array.isArray(scheduler) || !["off", "conditional", "force"].includes(scheduler.mode) || !["fifoPriority", "nice", "gomaxprocs"].every((key) => Number.isSafeInteger(scheduler[key])) || !writer || typeof writer !== "object" || Array.isArray(writer) || !positiveInteger(writer.queueCapacity) || writer.queueCapacity > MAX_WRITER_QUEUE_CAPACITY || !positiveInteger(writer.flushMaxRows) || writer.flushMaxRows > 65535 || !positiveInteger(writer.flushIntervalMs) || writer.flushIntervalMs > 60 * 60 * 1e3 || !performance || typeof performance !== "object" || Array.isArray(performance) || typeof performance.enabled !== "boolean" || performance.overrunDetailEnabled !== void 0 && typeof performance.overrunDetailEnabled !== "boolean" || !positiveInteger(performance.jobSampleCount) || !positiveInteger(performance.writerSummaryIntervalMs)) {
         throw error("SETTINGS_INVALID", "LS interval \uC124\uC815\uC774 \uC798\uBABB\uB418\uC5C8\uC2B5\uB2C8\uB2E4.");
       }
       return {
         interval: { useTaskCycle: interval.useTaskCycle },
+        diskProtection: {
+          enabled: disk.enabled,
+          mode: disk.mode,
+          limit: typeof disk.limit === "string" ? disk.limit.trim() : disk.limit,
+          checkIntervalMs: disk.checkIntervalMs
+        },
         timer: { showAbsoluteTimerOption: timer.showAbsoluteTimerOption, defaultUseAbsoluteTimer: timer.defaultUseAbsoluteTimer },
         // FIFO 0..99 (0=OTHER), nice -20..19, GOMAXPROCS 0..64 (0=Go default).
         // Bounds are applied by Go at daemon restart so configured->applied
@@ -949,6 +985,7 @@ var require_settings_loader = __commonJS({
           // requested/applied values; this loader preserves out-of-range integers.
           scheduler: { mode: "conditional", fifoPriority: 50, nice: -10, gomaxprocs: 0 },
           writer: { queueCapacity: 512, flushMaxRows: 8192, flushIntervalMs: 1e3 },
+          diskProtection: { enabled: false, mode: "percent", limit: 90, checkIntervalMs: 5e3 },
           performance: { enabled: true, jobSampleCount: 1e3, writerSummaryIntervalMs: 3e4, overrunDetailEnabled: true }
         }
       };
@@ -982,6 +1019,7 @@ var require_settings_loader = __commonJS({
           timer: { ...base.ls.timer, ...value.ls?.timer && typeof value.ls.timer === "object" && !Array.isArray(value.ls.timer) ? value.ls.timer : {} },
           scheduler: value.ls?.scheduler === void 0 ? base.ls.scheduler : value.ls.scheduler && typeof value.ls.scheduler === "object" && !Array.isArray(value.ls.scheduler) ? { ...base.ls.scheduler, ...value.ls.scheduler } : value.ls.scheduler,
           writer: { ...base.ls.writer, ...value.ls?.writer && typeof value.ls.writer === "object" && !Array.isArray(value.ls.writer) ? value.ls.writer : {} },
+          diskProtection: value.ls?.diskProtection === void 0 ? base.ls.diskProtection : value.ls.diskProtection && typeof value.ls.diskProtection === "object" && !Array.isArray(value.ls.diskProtection) ? { ...base.ls.diskProtection, ...value.ls.diskProtection } : value.ls.diskProtection,
           performance: { ...base.ls.performance, ...value.ls?.performance && typeof value.ls.performance === "object" && !Array.isArray(value.ls.performance) ? value.ls.performance : {} }
         }
       });
@@ -1126,6 +1164,34 @@ var require_controller_adapter = __commonJS({
   }
 });
 
+// cgi-bin/src/collector/disk-protection.js
+var require_disk_protection = __commonJS({
+  "cgi-bin/src/collector/disk-protection.js"(exports2, module2) {
+    "use strict";
+    var { error } = require_errors();
+    function diskControlError(exitCode) {
+      if (exitCode === 20) return error(
+        "DISK_LIMIT_REACHED",
+        "Disk usage has reached the configured limit. Delete unnecessary data and configure Retention or shorten its retention period. Disk space may be reclaimed gradually after DELETE. Wait until measured usage falls below the limit, then start collection manually."
+      );
+      if (exitCode === 21) return error(
+        "DISK_MEASUREMENT_FAILED",
+        "Disk usage cannot be verified. Check the internal disk protection settings and storage access before starting collection."
+      );
+      return null;
+    }
+    function diskMonitoring(overview) {
+      const value = overview.runtime && overview.runtime.diskProtection;
+      const serviceState = overview.service && overview.service.controllerState || "UNKNOWN";
+      const active = ["RUNNING", "STARTING"].includes(serviceState);
+      const checkedAt = value && Date.parse(value.checkedAt);
+      const old = !Number.isFinite(checkedAt) || Date.now() - checkedAt > Math.max(3e4, Number(value.checkIntervalMs || 5e3) * 3 + 1e4);
+      return value && typeof value === "object" && !Array.isArray(value) ? { ...value, serviceState, stale: !active || value.enabled === true && old } : { status: "unavailable", serviceState, stale: true };
+    }
+    module2.exports = { diskControlError, diskMonitoring };
+  }
+});
+
 // cgi-bin/src/collector/ls-runtime.js
 var require_ls_runtime = __commonJS({
   "cgi-bin/src/collector/ls-runtime.js"(exports2, module2) {
@@ -1138,6 +1204,8 @@ var require_ls_runtime = __commonJS({
     var { loadSettings } = require_settings_loader();
     var { classifyControllerState } = require_controller_state();
     var { isNotInstalled } = require_controller_adapter();
+    var { diskControlError } = require_disk_protection();
+    var { parseByteSize } = require_byte_size();
     var LS_SERVICE_NAME = "_dbu_collector";
     var SNAPSHOT_FILE = "go-collector.json";
     var SECRET_FILE = "go-collector-secrets.json";
@@ -1146,13 +1214,21 @@ var require_ls_runtime = __commonJS({
     var BINARY_FILE = path.join("bin", "neo-dbus-collector");
     var LAUNCHER_FILE = "neo-dbus-launcher.js";
     var CONTROL_FILE = "neo-dbus-control.js";
+    var controlSequence = 0;
     function writePolicy(cgiRoot, settings) {
+      const disk = settings.ls.diskProtection;
       writeJsonAtomic(path.join(cgiRoot, "conf.d", SNAPSHOT_FILE), {
         schemaVersion: 2,
         logging: settings.logging,
         writer: settings.ls.writer,
         performance: settings.ls.performance,
-        scheduler: settings.ls.scheduler
+        scheduler: settings.ls.scheduler,
+        // Credentials stay private; the monitor discovers DBS_PATH through this profile.
+        diskProtection: {
+          ...disk,
+          limit: disk.mode === "bytes" ? parseByteSize(disk.limit) : disk.limit,
+          ...disk.enabled ? { server: settings.defaults.database.server } : {}
+        }
       });
     }
     function refreshLsPolicy(cgiRoot) {
@@ -1263,8 +1339,61 @@ var require_ls_runtime = __commonJS({
       function execControl(action, name) {
         ensureExecutable();
         if (!processApi || typeof processApi.exec !== "function") throw new Error("JSH process.exec() is unavailable for LS collector control.");
-        const exitCode = processApi.exec(files.control, action, name);
-        if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+        if (!["start", "reload"].includes(action)) {
+          const exitCode = processApi.exec(files.control, action, name);
+          if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+          return;
+        }
+        fs.mkdirSync(path.join(cgiRoot, "data"), { recursive: true });
+        let replyFile;
+        let requestId;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          requestId = `${Date.now().toString(36)}${(++controlSequence).toString(36)}${(Math.random().toString(36).slice(2) + "0000000000000000").slice(0, 16)}`;
+          const candidate = path.join(cgiRoot, "data", `control-reply-${requestId}.json`);
+          try {
+            const descriptor = fs.openSync(candidate, "wx", 384);
+            replyFile = candidate;
+            fs.closeSync(descriptor);
+            break;
+          } catch (reserveError) {
+            if (replyFile) {
+              try {
+                fs.unlinkSync(replyFile);
+              } catch (cleanupError) {
+                reserveError.cleanupError = cleanupError;
+              }
+              replyFile = void 0;
+            }
+            if (reserveError.code !== "EEXIST") throw reserveError;
+          }
+        }
+        if (!replyFile) throw new Error("Could not reserve a native control reply.");
+        let failure;
+        try {
+          const exitCode = processApi.exec(files.control, action, name, replyFile, requestId);
+          let reply;
+          try {
+            reply = JSON.parse(fs.readFileSync(replyFile, "utf8"));
+          } catch (_readError) {
+            throw new Error(`LS collector ${action} control reply is missing or invalid (exit=${exitCode}).`);
+          }
+          if (!reply || typeof reply !== "object" || Array.isArray(reply) || reply.requestId !== requestId || typeof reply.ok !== "boolean") throw new Error("Native control reply did not match this request.");
+          if (!reply.ok) {
+            const diskError = diskControlError(reply.code === "DISK_LIMIT_REACHED" ? 20 : reply.code === "DISK_MEASUREMENT_FAILED" ? 21 : 1);
+            throw diskError || new Error(`LS collector ${action} control command failed: ${reply.error || "unknown error"}`);
+          }
+          if (exitCode !== 0) throw new Error(`LS collector ${action} control command failed (exit=${exitCode}).`);
+        } catch (controlError) {
+          failure = controlError;
+          throw controlError;
+        } finally {
+          try {
+            fs.unlinkSync(replyFile);
+          } catch (cleanupError) {
+            if (failure) failure.cleanupError = cleanupError;
+            else throw cleanupError;
+          }
+        }
       }
       function install(callback) {
         try {
@@ -1678,6 +1807,9 @@ var require_http = __commonJS({
     }
     function statusForError(error) {
       const code = String(error && error.code || "");
+      if (code === "DISK_LIMIT_REACHED") return 409;
+      if (["RETENTION_BUSY", "RETENTION_CHANGED", "RETENTION_NOT_SUPPORTED"].includes(code)) return 409;
+      if (code === "DISK_MEASUREMENT_FAILED") return 503;
       if (code === "REQUEST_TOO_LARGE" || code === "LOG_TOO_LARGE") return 413;
       if (code === "DB_SERVER_CREATE_LOCKED") return 409;
       if (code === "JOB_REVISION_REQUIRED" || code === "TIMEZONE_UNSUPPORTED" || code === "JOB_DATA_SOURCE_MISMATCH") return 400;
@@ -2806,12 +2938,14 @@ var require_data_viewer = __commonJS({
           }
         }
         const tagEntries = [];
+        const seenTagNames = /* @__PURE__ */ new Set();
         document.methodCalls.forEach((call, callIndex) => {
           const callLabel = String(call?.name || call?.id || `Call ${callIndex + 1}`).trim() || `Call ${callIndex + 1}`;
           const groups = Array.isArray(call.outputSelections) ? call.outputSelections.map((selection) => selection.tags || []) : [call.tags || []];
           groups.flat().forEach((tag) => {
             const tagName = String(tag?.name || "").trim();
-            if (tagName && !tagEntries.some((item) => item.name === tagName)) {
+            if (tagName && !seenTagNames.has(tagName)) {
+              seenTagNames.add(tagName);
               tagEntries.push({ name: tagName, treePath: [callLabel, tagName] });
             }
           });
@@ -2932,6 +3066,78 @@ var require_data_viewer = __commonJS({
           page: parsed.page,
           pageSize: parsed.pageSize,
           rows: ordered.map((row) => mapViewerRow(row, primary, numeric, stringValue)).filter(Boolean)
+        };
+      }
+      function perTagPageSize(params, parsed) {
+        return positiveInteger(params.rowsPerTag, 500, Math.floor(MAX_TOTAL_ROWS / parsed.names.length), "rowsPerTag");
+      }
+      function tagPage(connection, server, selectedJob, params) {
+        const parsed = opcuaPageParams(params, selectedJob);
+        if (parsed.cursorSide) throw invalid("Tag pages use page and rowsPerTag rather than a shared cursor.");
+        const rowsPerTag = perTagPageSize(params, parsed);
+        const value = metadata(connection, selectedJob.database.table, server.user);
+        const primary = roleColumn(value.columns, params.primaryColumn, "primaryKey", "primaryColumn");
+        const time = roleColumn(value.columns, params.timeColumn, "basetime", "timeColumn");
+        const numeric = column(value.columns, selectedJob.database.valueColumn, null, (item) => item.numeric, "valueColumn");
+        const stringValue = selectedJob.database.stringValueColumn ? column(
+          value.columns,
+          selectedJob.database.stringValueColumn,
+          null,
+          (item) => item.string && !item.primaryKey,
+          "stringValueColumn"
+        ) : null;
+        const scan = parsed.direction === "oldest" ? "SCAN_FORWARD" : "SCAN_BACKWARD";
+        const order = parsed.direction === "oldest" ? "ASC" : "DESC";
+        const offset = (parsed.page - 1) * rowsPerTag;
+        const fields = [primary.name, time.name, numeric.name];
+        if (stringValue) fields.push(stringValue.name);
+        const values = [];
+        const branches = parsed.names.map((name) => {
+          const clauses = [`${primary.name} = ?`];
+          values.push(name);
+          if (parsed.from) {
+            clauses.push(`${time.name} >= ?`);
+            values.push(parsed.from);
+          }
+          if (parsed.to) {
+            clauses.push(`${time.name} <= ?`);
+            values.push(parsed.to);
+          }
+          values.push(offset, rowsPerTag + 1);
+          return `SELECT /*+ ${scan}(${value.target.tableName}) */ ${fields.join(", ")} FROM ${value.target.table} WHERE ${clauses.join(" AND ")} LIMIT ?, ?`;
+        });
+        const selected = [primary.name, timeAsNanoseconds(time.name, TIME_NS_ALIAS), numeric.name];
+        if (stringValue) selected.push(stringValue.name);
+        const fetched = rowsOf(connection.query(
+          `SELECT ${selected.join(", ")} FROM (${branches.join(" UNION ALL ")}) ORDER BY ${time.name} ${order}, ${primary.name} ASC`,
+          ...values
+        ));
+        const counts = /* @__PURE__ */ new Map();
+        let hasMore = false;
+        const pageRows = [];
+        fetched.forEach((row) => {
+          const name = String(rowValue(row, primary.name));
+          const count = (counts.get(name) || 0) + 1;
+          counts.set(name, count);
+          if (count > rowsPerTag) {
+            hasMore = true;
+            return;
+          }
+          const mapped = mapViewerRow(row, primary, numeric, stringValue);
+          if (mapped) pageRows.push(mapped);
+        });
+        return {
+          server: server.name,
+          job: selectedJob.name,
+          table: value.target.table,
+          columns: { primary: primary.name, time: time.name, numericValue: numeric.name, stringValue: stringValue ? stringValue.name : null },
+          names: parsed.names,
+          direction: parsed.direction,
+          page: parsed.page,
+          rowsPerTag,
+          pageSize: rowsPerTag * parsed.names.length,
+          rows: pageRows,
+          hasMore
         };
       }
       return {
@@ -3110,7 +3316,8 @@ var require_data_viewer = __commonJS({
             return;
           }
           if (hasOpcuaPaging(params)) {
-            withServer(selectedJob.database.server, (connection, server) => opcuaPage(connection, server, selectedJob, params), callback);
+            const perTag = jobScopedTags && params.rowsPerTag !== void 0 && params.boundedRange !== true && params.boundedRange !== "true";
+            withServer(selectedJob.database.server, (connection, server) => perTag ? tagPage(connection, server, selectedJob, params) : opcuaPage(connection, server, selectedJob, params), callback);
             return;
           }
           let parsed;
@@ -3216,10 +3423,11 @@ var require_data_viewer = __commonJS({
           }
           withServer(selectedJob.database.server, (connection, server) => {
             const value = metadata(connection, selectedJob.database.table, server.user);
-            const primary = roleColumn(value.columns, params.primaryColumn, "primaryKey", "primaryColumn");
-            const time = roleColumn(value.columns, params.timeColumn, "basetime", "timeColumn");
+            roleColumn(value.columns, params.primaryColumn, "primaryKey", "primaryColumn");
+            roleColumn(value.columns, params.timeColumn, "basetime", "timeColumn");
+            const statTable = `${value.target.tableUser ? `${value.target.tableUser}.` : ""}V$${value.target.tableName}_STAT`;
             const rows = rowsOf(connection.query(
-              `SELECT TO_CHAR(TO_TIMESTAMP(MIN(${time.name}))) AS ${MIN_TIME_NS_ALIAS}, TO_CHAR(TO_TIMESTAMP(MAX(${time.name}))) AS ${MAX_TIME_NS_ALIAS} FROM ${value.target.table} WHERE ${primary.name} IN (${selectedJob.names.map(() => "?").join(", ")})`,
+              `SELECT TO_CHAR(TO_TIMESTAMP(MIN(MIN_TIME))) AS ${MIN_TIME_NS_ALIAS}, TO_CHAR(TO_TIMESTAMP(MAX(MAX_TIME))) AS ${MAX_TIME_NS_ALIAS} FROM ${statTable} WHERE NAME IN (${selectedJob.names.map(() => "?").join(", ")})`,
               ...selectedJob.names
             ));
             const row = rows[0] || {};
@@ -3256,6 +3464,32 @@ var require_data_viewer = __commonJS({
             if (parsed.to) {
               clauses.push(`${time.name} <= ?`);
               values.push(parsed.to);
+            }
+            if (jobScopedTags && params.rowsPerTag !== void 0) {
+              const rowsPerTag = perTagPageSize(params, parsed);
+              const rows2 = rowsOf(connection.query(
+                `SELECT ${primary.name} AS TAG_NAME, COUNT(*) AS ROW_COUNT FROM ${value.target.table} WHERE ${clauses.join(" AND ")} GROUP BY ${primary.name}`,
+                ...values
+              ));
+              let total2 = 0;
+              let maximum = 0;
+              rows2.forEach((row) => {
+                const count = Number(rowValue(row, "ROW_COUNT"));
+                if (!Number.isSafeInteger(count) || count < 0) throw invalid("row count\uB97C \uC77D\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+                total2 += count;
+                maximum = Math.max(maximum, count);
+              });
+              if (!Number.isSafeInteger(total2)) throw invalid("row count\uB97C \uC77D\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+              return {
+                server: server.name,
+                job: selectedJob.name,
+                table: value.target.table,
+                names: parsed.names,
+                total: total2,
+                rowsPerTag,
+                pageSize: rowsPerTag * parsed.names.length,
+                lastPage: Math.max(1, Math.ceil(maximum / rowsPerTag))
+              };
             }
             const rows = rowsOf(connection.query(
               `SELECT COUNT(*) AS ROW_COUNT FROM ${value.target.table} WHERE ${clauses.join(" AND ")}`,
@@ -3510,6 +3744,265 @@ var require_metadata_reader = __commonJS({
       };
     }
     module2.exports = { createMetadataReader };
+  }
+});
+
+// cgi-bin/src/db/retention-manager.js
+var require_retention_manager = __commonJS({
+  "cgi-bin/src/db/retention-manager.js"(exports2, module2) {
+    "use strict";
+    var path = require("path");
+    var { error } = require_errors();
+    var { createServerStore } = require_server_store();
+    var { createJobOperationLock } = require_operation_lock();
+    var UNITS = Object.freeze({ SEC: 1, MIN: 60, HOUR: 3600, DAY: 86400, MONTH: 2592e3 });
+    var MAX_SECONDS = 2147483647;
+    var IDENTIFIER = /^[A-Z_][A-Z0-9_$]{0,127}$/;
+    var MANAGED_POLICY = /^DBUS_RET_[A-Z0-9]{16}$/;
+    function identifier(value, label) {
+      const normalized = typeof value === "string" ? value.trim().toUpperCase() : "";
+      if (!IDENTIFIER.test(normalized)) throw error("RETENTION_INVALID", `Invalid ${label}.`);
+      return normalized;
+    }
+    function period(value, interval) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw error("RETENTION_INVALID", "Enter a retention duration and execution interval.");
+      const unit = value.unit;
+      const amount = typeof value.value === "string" && /^\d+$/.test(value.value) ? Number(value.value) : value.value;
+      if (!Object.prototype.hasOwnProperty.call(UNITS, unit) || interval && unit === "MONTH" || !Number.isSafeInteger(amount) || amount < 1 || amount > Math.floor(MAX_SECONDS / UNITS[unit])) {
+        throw error("RETENTION_INVALID", "Use a positive whole number and a supported unit; each period must not exceed 2,147,483,647 seconds.");
+      }
+      return amount * UNITS[unit];
+    }
+    function rows(connection, sql, ...args) {
+      let result;
+      try {
+        result = connection.query(sql, ...args);
+        return result ? Array.from(result) : [];
+      } finally {
+        if (result && typeof result.close === "function") result.close();
+      }
+    }
+    var field = (row, name) => row && (row[name] === void 0 ? row[name.toLowerCase()] : row[name]);
+    function defaultName() {
+      return "DBUS_RET_" + (Date.now().toString(36) + Math.random().toString(36).slice(2) + "0000000000000000").slice(0, 16).toUpperCase();
+    }
+    function failure(cause) {
+      if (cause && /^(RETENTION_|DB_SERVER_)/.test(cause.code || "")) return cause;
+      const match = /MACHCLI-ERR-\d+/.exec(String(cause && cause.message || cause || ""));
+      return error(
+        "RETENTION_OPERATION_FAILED",
+        "The Retention operation could not be completed. Check the database connection and permissions, then reload its current settings.",
+        match ? { databaseCode: match[0] } : {}
+      );
+    }
+    function lockKey(values) {
+      let a = 2166136261, b = 2246822519;
+      for (const c of JSON.stringify(values)) {
+        a = Math.imul(a ^ c.charCodeAt(0), 16777619) >>> 0;
+        b = Math.imul(b ^ c.charCodeAt(0), 3266489917) >>> 0;
+      }
+      return `retention-${a.toString(16)}-${b.toString(16)}`;
+    }
+    function createRetentionManager(options) {
+      const settings = options || {};
+      const store = settings.serverStore || createServerStore({ cgiRoot: settings.cgiRoot });
+      const clientFactory = settings.clientFactory || ((config) => new (require("machcli")).Client(config));
+      let locks = settings.operationLock;
+      function operationLocks() {
+        if (!locks) locks = createJobOperationLock({ directory: path.join(settings.cgiRoot, "conf.d", ".retention-operation-locks") });
+        return locks;
+      }
+      function withServer(params, callback, work) {
+        if (!params || typeof params.server !== "string" || !params.server.trim()) {
+          callback(error("RETENTION_INVALID", "Select a saved Database Server."));
+          return;
+        }
+        store.get(params.server, (storeError, server) => {
+          if (storeError || !server) {
+            callback(storeError || error("DB_SERVER_NOT_FOUND", "Database Server was not found."));
+            return;
+          }
+          let client, connection, result, problem;
+          try {
+            const table = identifier(server.defaultTable || params.table, "table name");
+            if (params.table && identifier(params.table, "table name") !== table) throw error("RETENTION_CHANGED", "The Database table setting changed. Reload and confirm the target again.");
+            const owner = identifier(server.user, "database user");
+            client = clientFactory({ host: server.host, port: server.port, user: server.user, password: server.password });
+            connection = client.connect();
+            result = work(connection, { server: params.server, host: server.host, port: server.port, owner, table });
+          } catch (cause) {
+            problem = failure(cause);
+          } finally {
+            try {
+              if (connection) connection.close();
+            } catch (_) {
+            }
+            try {
+              if (client && typeof client.close === "function") client.close();
+            } catch (_) {
+            }
+          }
+          callback(problem || null, result);
+        });
+      }
+      function snapshot(connection, target) {
+        const user = rows(connection, "SELECT USER_ID FROM M$SYS_USERS WHERE NAME = ?", target.owner)[0];
+        if (!user) throw error("RETENTION_UNAVAILABLE", "The database owner could not be verified.");
+        const ownerId = field(user, "USER_ID");
+        const table = rows(connection, "SELECT ID, TYPE FROM M$SYS_TABLES WHERE NAME = ? AND USER_ID = ? AND DATABASE_ID = -1", target.table, ownerId)[0];
+        const base = { server: target.server, owner: target.owner, table: target.table, exists: Boolean(table), policy: null, context: null };
+        if (!table) return base;
+        if (Number(field(table, "TYPE")) !== 6) throw error("RETENTION_NOT_SUPPORTED", "LS Retention management requires an existing TAG table.");
+        base.context = JSON.stringify([target.server, target.host, target.port, target.owner, target.table, String(field(table, "ID"))]);
+        const job = rows(connection, "SELECT POLICY_NAME, STATE FROM V$RETENTION_JOB WHERE USER_NAME = ? AND TABLE_NAME = ?", target.owner, target.table)[0];
+        if (!job) return base;
+        const policyName = String(field(job, "POLICY_NAME"));
+        const policy = rows(connection, "SELECT * FROM M$RETENTION WHERE USER_ID = ? AND POLICY_NAME = ?", ownerId, policyName)[0];
+        if (!policy) throw error("RETENTION_UNAVAILABLE", "The applied Retention policy could not be verified. Reload its current settings.");
+        const durationSeconds = Number(field(policy, "DURATION")), intervalSeconds = Number(field(policy, "INTERVAL"));
+        if (![durationSeconds, intervalSeconds].every((v) => Number.isSafeInteger(v) && v > 0)) throw error("RETENTION_UNAVAILABLE", "The policy periods could not be represented safely.");
+        base.policy = { name: policyName, durationSeconds, intervalSeconds, state: String(field(job, "STATE") || ""), managed: MANAGED_POLICY.test(policyName) };
+        return base;
+      }
+      function checkExpected(params, current) {
+        if (!current.exists) throw error("RETENTION_TABLE_NOT_FOUND", "The table does not exist. Create it before configuring Retention.");
+        if (typeof params.context !== "string" || !params.context) throw error("RETENTION_INVALID", "Reload and confirm the Retention target before applying changes.");
+        if (params.context !== current.context) throw error("RETENTION_CHANGED", "The target table changed. Reload and confirm it again.");
+      }
+      function tableStats(connection, target) {
+        const stats = { rowCount: null, minTimeNs: null, maxTimeNs: null, timeZoneOffsetMinutes: null, error: null };
+        try {
+          const clock = field(rows(connection, "SELECT TO_CHAR(FROM_TIMESTAMP(0), 'YYYY-MM-DD HH24:MI:SS') AS DB_EPOCH FROM M$SYS_USERS WHERE NAME = ?", target.owner)[0], "DB_EPOCH");
+          if (typeof clock !== "string" || !/^(1969-12-31|1970-01-01) \d{2}:\d{2}:00$/.test(clock)) throw new Error("Invalid database timezone");
+          const offset = Date.parse(clock.replace(" ", "T") + "Z") / 6e4;
+          if (!Number.isInteger(offset) || Math.abs(offset) > 1439) throw new Error("Invalid database timezone offset");
+          stats.timeZoneOffsetMinutes = offset;
+        } catch (_) {
+          stats.error = "The database time zone could not be read. Refresh to retry.";
+        }
+        try {
+          const count = field(rows(connection, `SELECT COUNT(*) AS ROW_COUNT FROM ${target.table}`)[0], "ROW_COUNT");
+          if (typeof count === "string" && /^\d+$/.test(count)) stats.rowCount = count;
+          else if (typeof count === "bigint" && count >= BigInt(0)) stats.rowCount = String(count);
+          else if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) stats.rowCount = String(count);
+          else throw new Error("Count cannot be represented exactly");
+        } catch (_) {
+          stats.error = "Some table statistics could not be read. Refresh to retry.";
+        }
+        try {
+          const times = rows(connection, `SELECT TO_CHAR(TO_TIMESTAMP(MIN(MIN_TIME))) AS MN, TO_CHAR(TO_TIMESTAMP(MAX(MAX_TIME))) AS MX FROM V$${target.table}_STAT`)[0];
+          if (!times) throw new Error("Missing statistics");
+          for (const [key, alias] of [["minTimeNs", "MN"], ["maxTimeNs", "MX"]]) {
+            const value = field(times, alias);
+            if (value !== null && (typeof value !== "string" || !/^-?\d+$/.test(value))) throw new Error("Invalid time");
+            stats[key] = value;
+          }
+        } catch (_) {
+          stats.minTimeNs = null;
+          stats.maxTimeNs = null;
+          stats.error = "Some table statistics could not be read. Refresh to retry.";
+        }
+        return stats;
+      }
+      function usersOf(connection, target, name) {
+        return rows(connection, "SELECT TABLE_NAME FROM V$RETENTION_JOB WHERE USER_NAME = ? AND POLICY_NAME = ?", target.owner, name);
+      }
+      function unusedDrop(connection, target, name) {
+        if (usersOf(connection, target, name).length) return false;
+        connection.exec(`DROP RETENTION ${name}`);
+        return true;
+      }
+      function mutate(params, callback, action) {
+        withServer(params, callback, (connection, target) => {
+          const first = snapshot(connection, target);
+          checkExpected(params, first);
+          let handle;
+          try {
+            try {
+              handle = operationLocks().acquire(lockKey([target.host, target.port, target.owner, target.table]));
+            } catch (cause) {
+              if (cause && cause.code === "JOB_CONFLICT") throw error("RETENTION_BUSY", "Another Retention request is in progress for this table. Please retry after it completes.");
+              throw cause;
+            }
+            const current = snapshot(connection, target);
+            checkExpected(params, current);
+            handle.assertOwned();
+            return action(connection, target, current);
+          } finally {
+            if (handle) handle.release();
+          }
+        });
+      }
+      return {
+        get(params, callback) {
+          withServer(params, callback, (connection, target) => {
+            const current = snapshot(connection, target);
+            if (current.exists && (params.includeStats === true || params.includeStats === "true")) current.stats = tableStats(connection, target);
+            return current;
+          });
+        },
+        add(params, callback) {
+          let durationSeconds, intervalSeconds;
+          try {
+            durationSeconds = period(params && params.duration, false);
+            intervalSeconds = period(params && params.interval, true);
+          } catch (cause) {
+            callback(cause);
+            return;
+          }
+          mutate(params, callback, (connection, target, current) => {
+            if (current.policy) throw error("RETENTION_ALREADY_EXISTS", "This table already has a Retention policy. Delete its assignment before adding another.");
+            let name, created = false;
+            const warnings = [];
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              name = (settings.policyName || defaultName)();
+              if (!MANAGED_POLICY.test(name)) throw error("RETENTION_INVALID", "The generated policy name is invalid.");
+              if (rows(connection, "SELECT POLICY_NAME FROM M$RETENTION WHERE USER_ID = (SELECT USER_ID FROM M$SYS_USERS WHERE NAME = ?) AND POLICY_NAME = ?", target.owner, name).length) continue;
+              connection.exec(`CREATE RETENTION ${name} DURATION ${durationSeconds} SEC INTERVAL ${intervalSeconds} SEC`);
+              created = true;
+              break;
+            }
+            if (!created) throw error("RETENTION_BUSY", "A unique Retention policy name could not be allocated. Please retry.");
+            try {
+              connection.exec(`ALTER TABLE ${target.table} ADD RETENTION ${name}`);
+            } catch (cause) {
+              try {
+                unusedDrop(connection, target, name);
+              } catch (_) {
+                warnings.push(`The newly created policy ${name} is unused but could not be removed.`);
+              }
+              const problem = failure(cause);
+              problem.details = { ...problem.details, ...warnings.length ? { warnings } : {} };
+              throw problem;
+            }
+            const actual = snapshot(connection, target);
+            if (!actual.policy || actual.policy.name !== name) throw error("RETENTION_CHANGED", "The policy assignment changed during the request. Reload its current settings.");
+            return { ...actual, warnings };
+          });
+        },
+        remove(params, callback) {
+          mutate(params, callback, (connection, target, current) => {
+            if (!current.policy) return { ...current, warnings: [] };
+            if (params.policyName !== current.policy.name || Number(params.durationSeconds) !== current.policy.durationSeconds || Number(params.intervalSeconds) !== current.policy.intervalSeconds) {
+              throw error("RETENTION_CHANGED", "The applied policy changed. Reload and confirm the current policy before deleting it.");
+            }
+            connection.exec(`ALTER TABLE ${target.table} DROP RETENTION`);
+            const warnings = [];
+            if (current.policy.managed) {
+              try {
+                unusedDrop(connection, target, current.policy.name);
+              } catch (_) {
+                warnings.push(`Retention was disabled for this table, but unused policy ${current.policy.name} could not be removed.`);
+              }
+            }
+            const actual = snapshot(connection, target);
+            if (actual.policy) warnings.push("The previous assignment was removed, but another Retention policy is now applied. Review the current settings before changing them.");
+            return { ...actual, warnings };
+          });
+        }
+      };
+    }
+    module2.exports = { createRetentionManager, period, MAX_SECONDS, MANAGED_POLICY };
   }
 });
 
@@ -4025,6 +4518,7 @@ var require_db_api = __commonJS({
     var httpDefault = require_http();
     var { createDataViewer } = require_data_viewer();
     var { createMetadataReader } = require_metadata_reader();
+    var { createRetentionManager } = require_retention_manager();
     var {
       DATABASE_PROFILE_LOCK_NAME,
       createDatabaseProfileOperationLock,
@@ -4304,6 +4798,26 @@ var require_db_api = __commonJS({
           if (kind === "server-list") {
             if (verb !== "GET") notAllowed(["GET"]);
             else store.list(callback(200));
+            return;
+          }
+          if (kind === "table-retention") {
+            if (productPolicy?.target !== "ls") {
+              fail(error("RETENTION_NOT_SUPPORTED", "Retention management is available in the LS package."));
+              return;
+            }
+            if (!["GET", "POST", "DELETE"].includes(verb)) {
+              notAllowed(["GET", "POST", "DELETE"]);
+              return;
+            }
+            const params2 = verb === "GET" ? query() : body();
+            if (!params2) return;
+            const retention = settings.retention || createRetentionManager({
+              cgiRoot: settings.cgiRoot,
+              serverStore: store,
+              clientFactory: settings.clientFactory
+            });
+            const operation = verb === "GET" ? "get" : verb === "POST" ? "add" : "remove";
+            retention[operation](params2, callback(verb === "POST" ? 201 : 200));
             return;
           }
           const definitions = {
@@ -5180,6 +5694,7 @@ var require_defaults = __commonJS({
 var require_manager = __commonJS({
   "cgi-bin/src/jobs/manager.js"(exports2, module2) {
     "use strict";
+    var { diskMonitoring } = require_disk_protection();
     var path = require("path");
     var { error } = require_errors();
     var { loadSettings } = require_settings_loader();
@@ -5856,8 +6371,10 @@ var require_manager = __commonJS({
             const job = this.view(name, config, state, null, index.revision);
             job.methodCallCount = index.methodCallCount;
             job.tagCount = index.tagCount;
+            job.diskStopReason = overview.runtime && overview.runtime.jobs && overview.runtime.jobs[name] && overview.runtime.jobs[name].stopReason || null;
             callback(null, {
               job,
+              diskProtection: diskMonitoring(overview),
               lastRun: this.lsLastRun(overview.runtime && overview.runtime.jobs && overview.runtime.jobs[name])
             });
           } catch (statusError) {
@@ -6909,7 +7426,7 @@ var require_manager = __commonJS({
                 }
                 this.lsRuntime.start(name, (controlError) => {
                   if (controlError) {
-                    done(controllerFailure("CONTROLLER_OPERATION_FAILED", "LS Job \uC2DC\uC791 \uC81C\uC5B4\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.", name, "STOPPED", controlError.message));
+                    done(["DISK_LIMIT_REACHED", "DISK_MEASUREMENT_FAILED"].includes(controlError.code) ? controlError : controllerFailure("CONTROLLER_OPERATION_FAILED", "LS Job \uC2DC\uC791 \uC81C\uC5B4\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.", name, "STOPPED", controlError.message));
                     return;
                   }
                   this.inspect(name, (_ignored, after) => {
@@ -7368,6 +7885,9 @@ var require_settings_manager = __commonJS({
           }
           const current = loadSettings(this.file);
           const productPolicy = loadProductPolicy(this.cgiRoot);
+          if (productPolicy.target === "ls" && patch?.ls?.diskProtection !== void 0) {
+            throw error("SETTINGS_INVALID", "diskProtection\uC740 \uB0B4\uBD80 \uC124\uC815 \uD30C\uC77C\uC5D0\uC11C\uB9CC \uBCC0\uACBD\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
+          }
           if (productPolicy.target === "ls" && patch && patch.defaults && patch.defaults.database && patch.defaults.database.server && patch.defaults.database.server !== current.defaults.database.server) {
             throw error("LS_DATABASE_PROFILE_FIXED", "LS\uC5D0\uC11C\uB294 \uAE30\uBCF8 Database Server\uB97C \uBCC0\uACBD\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uAE30\uC874 Database \uC124\uC815\uC744 \uC218\uC815\uD558\uC2ED\uC2DC\uC624.");
           }
@@ -7376,7 +7896,7 @@ var require_settings_manager = __commonJS({
             limits: patch && patch.limits ? patch.limits : current.limits,
             defaults: patch && patch.defaults ? patch.defaults : current.defaults,
             logging: patch && patch.logging ? patch.logging : current.logging,
-            ls: patch && patch.ls ? patch.ls : current.ls
+            ls: patch && patch.ls ? productPolicy.target === "ls" && typeof patch.ls === "object" && !Array.isArray(patch.ls) ? { ...patch.ls, diskProtection: current.ls.diskProtection } : patch.ls : current.ls
           });
           if (patch && patch.defaults) validateDatabaseDefault(this.cgiRoot, candidate.defaults);
           const next = { ...current, ...candidate };

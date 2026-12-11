@@ -18,3 +18,6 @@ g++ -std=c++17 -pthread -Wall -Wextra "${flags[@]}" -Isrc -Ivendor \
   -o "dist/check/runtime-tests-$suffix"
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "dist/check/core-tests-$suffix"
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "dist/check/runtime-tests-$suffix"
+g++ -std=c++17 -pthread -Wall -Wextra "${flags[@]}" -Isrc -Ivendor \
+  tests/disk_test.cpp src/disk.cpp -o "dist/check/disk-tests-$suffix"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "dist/check/disk-tests-$suffix"
