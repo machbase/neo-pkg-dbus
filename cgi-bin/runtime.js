@@ -984,7 +984,7 @@ var require_settings_loader = __commonJS({
           // Restart-only LS scheduling. The collector clamps ranges and audits the
           // requested/applied values; this loader preserves out-of-range integers.
           scheduler: { mode: "conditional", fifoPriority: 50, nice: -10, gomaxprocs: 0 },
-          writer: { queueCapacity: 512, flushMaxRows: 8192, flushIntervalMs: 1e3 },
+          writer: { queueCapacity: 9192, flushMaxRows: 8192, flushIntervalMs: 1e3 },
           diskProtection: { enabled: false, mode: "percent", limit: 90, checkIntervalMs: 5e3 },
           performance: { enabled: true, jobSampleCount: 1e3, writerSummaryIntervalMs: 3e4, overrunDetailEnabled: true }
         }

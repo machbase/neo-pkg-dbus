@@ -54,8 +54,8 @@ CCR-114 (2026-12-09 승인): LS 내부 `ls.diskProtection`을 `go-collector.json
 
 2026-11-23 **CCR-113**에 따라 LS shared writer의 `queueCapacity` 허용 범위는
 1~2,147,483,647 batch다. 기존 CCR-112의 4,096 상한을 정수 표현 한계로 높인다.
-JSH 검증과 C++ policy loader에 같은 상한을 적용하며 기본값
-512, 기존 장비 설정, queue-full skip·drain·buffer 소유권은 유지한다. 전체 용량을
+JSH 검증과 C++ policy loader에 같은 상한을 적용한다. **CCR-118**에 따라 기본값은
+9,192배치이며 기존 명시 설정, queue-full skip·drain·buffer 소유권은 유지한다. 전체 용량을
 미리 할당하지 않지만, 실제 적재된 batch 수와 cycle 행 수에 따라 메모리가 증가한다.
 
 2026-11-18 Podman 조건부 스케줄링은 **CCR-111**을 따른다. LS C++는 Docker 또는
@@ -235,7 +235,7 @@ LS 내장 Interface의 `POST /dbus/call`도 두 값을 받는다.
   },
   "ls": {
     "interval": { "useTaskCycle": true },
-    "writer": { "queueCapacity": 512, "flushMaxRows": 8192, "flushIntervalMs": 1000 },
+    "writer": { "queueCapacity": 9192, "flushMaxRows": 8192, "flushIntervalMs": 1000 },
     "performance": { "enabled": true, "jobSampleCount": 1000, "writerSummaryIntervalMs": 30000 }
   }
 }

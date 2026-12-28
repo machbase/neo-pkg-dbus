@@ -314,8 +314,8 @@ static void queue_policies() {
         write_json_atomic(root / "conf.d/go-collector.json", document);
         return load_policies(root).queue_capacity;
     };
-    check(load() == 512, "default writer queue changed");
-    for (int capacity : {1, 512, 1024, 1025, 2048, 4096, 4097, 65536, 1000000, INT_MAX}) {
+    check(load() == 9'192, "default writer queue changed");
+    for (int capacity : {1, 512, 1024, 1025, 2048, 4096, 4097, 9'192, 65'536, 1'048'576, INT_MAX}) {
         document["writer"] = {{"queueCapacity", capacity}};
         check(load() == capacity, "valid writer queue capacity was not preserved");
     }
@@ -323,7 +323,7 @@ static void queue_policies() {
     // these values before writing its snapshot instead of silently reducing it.
     for (int64_t capacity : {int64_t(-1), int64_t(0), int64_t(INT_MAX) + 1, INT64_MAX}) {
         document["writer"] = {{"queueCapacity", capacity}};
-        check(load() == 512, "invalid writer queue did not retain the default fallback");
+        check(load() == 9'192, "invalid writer queue did not retain the default fallback");
     }
     for (auto value : {Json("4096"), Json(1.5), Json(nullptr), Json(true)}) {
         document["writer"] = {{"queueCapacity", value}};

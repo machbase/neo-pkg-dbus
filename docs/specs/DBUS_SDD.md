@@ -1,3 +1,9 @@
+## CCR-118 — LS Writer 큐 기본값 (2026-12-28 승인)
+
+LS 공유 Writer 큐의 기본값을 512에서 9,192배치로 변경한다. 이전 장기 시험에서 최대 깊이는 10ms / 4,096태그에서 1,329배치, 5ms / 4,096태그에서 3,123배치였다. 같은 입력량을 여러 소형 Job으로 나누면 주기마다 더 많은 큐 슬롯을 사용하므로 일시적인 Writer 정지에 대비할 여유를 둔다.
+
+설치용 설정과 JSH·C++ 기본값에 적용한다. 기존 내부 설정에 명시된 값은 우선하며, CCR-113의 허용 범위와 서비스 재시작 적용 방식은 유지한다. 4,096행 배치로 새 기본 큐가 모두 차면 Linux/amd64에서 행 버퍼는 약 1.68GiB를 사용한다. 실제 소비량은 적체 깊이와 배치당 행 수에 따라 달라진다. 사용자 승인 문구는 “그럼 9192를 기본값으로 하자.”이다.
+
 ## CCR-116 — Data Viewer STAT time bounds (approved 2026-12-10)
 
 - Previous contract: selected-Tag first/last times came from MIN/MAX over retained data.

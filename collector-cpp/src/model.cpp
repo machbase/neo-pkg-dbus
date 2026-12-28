@@ -49,7 +49,7 @@ Policies load_policies(const fs::path &root) {
     // Batch count, not rows. INT_MAX is the representation limit of the queue
     // depth/capacity counters, not an operating target. Match the JSH validator;
     // buffers are allocated as readers enqueue work, never for the full capacity.
-    p.queue_capacity = int(normalized(writer, "queueCapacity", 512, 1, INT_MAX));
+    p.queue_capacity = int(normalized(writer, "queueCapacity", p.queue_capacity, 1, INT_MAX));
     p.flush_rows = int(normalized(writer, "flushMaxRows", 8192, 1, 65'535));
     p.flush_ms = normalized(writer, "flushIntervalMs", 1000, 1, 3'600'000);
     auto perf = d.value("performance", Json::object());

@@ -55,7 +55,7 @@ struct DiskPolicy {
 struct Policies {
     DiskPolicy disk;
     LogPolicy logging;
-    int queue_capacity = 512, flush_rows = 8192;
+    int queue_capacity = 9'192, flush_rows = 8192;
     int64_t flush_ms = 1000, writer_summary_ms = 30'000;
     bool performance = false, overrun_detail = true;
     int job_samples = 1000;

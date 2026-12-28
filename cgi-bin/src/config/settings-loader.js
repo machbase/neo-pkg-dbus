@@ -27,7 +27,7 @@ function defaultSettings() {
       // Restart-only LS scheduling. The collector clamps ranges and audits the
       // requested/applied values; this loader preserves out-of-range integers.
       scheduler: { mode: 'conditional', fifoPriority: 50, nice: -10, gomaxprocs: 0 },
-      writer: { queueCapacity: 512, flushMaxRows: 8192, flushIntervalMs: 1000 },
+      writer: { queueCapacity: 9192, flushMaxRows: 8192, flushIntervalMs: 1000 },
       diskProtection: { enabled: false, mode: 'percent', limit: 90, checkIntervalMs: 5000 },
       performance: { enabled: true, jobSampleCount: 1000, writerSummaryIntervalMs: 30000, overrunDetailEnabled: true },
     },

@@ -112,13 +112,13 @@ timer selection takes effect on the next logical Job Start. Hot log-level
 changes remain available through the existing monitoring API. Rotation and
 performance summary formatting run in the logging worker, not the reader.
 
-`ls.writer.queueCapacity` accepts 1..2,147,483,647 **batches** and defaults to 512.
+`ls.writer.queueCapacity` accepts 1..2,147,483,647 **batches** and defaults to 9,192.
 The upper bound is the signed 32-bit queue counter's representation limit;
 operators choose the actual capacity in the internal settings file. One
 batch contains one Job cycle's rows, including all of its Calls. The queue does
 not preallocate all row buffers; memory grows with queued work. On Linux/amd64,
-4,096 rows use 192 KiB of row payload per batch, so 4,096 full batches require
-about 768 MiB, plus pools, in-flight work and process overhead. Increasing the
+4,096 rows use 192 KiB of row payload per batch, so a full default queue holds
+about 1.68 GiB of row payload, excluding other allocations. Increasing the
 queue absorbs temporary writer pauses; it does not increase sustained append
 throughput. Existing configured capacities stay unchanged after upgrading.
 Append returns row buffers immediately; the pool caches at most 32 idle buffers

@@ -75,11 +75,11 @@ secrets, active-Job checkpoint or Job configuration files. Verify queue edits in
 the writer summary's `queueCapacity` field.
 
 For the LS C++ collector, `ls.writer.queueCapacity` is a batch count from 1 to
-2,147,483,647 (signed 32-bit representation limit; default 512), shared by all
-Jobs. The actual operating capacity is selected in the internal settings file.
-A batch contains one Job cycle. Buffers
-grow with actual queued work; a full 4,096-batch queue with 4,096 rows per cycle
-holds about 768 MiB of row payload on Linux/amd64, excluding other allocations.
+2,147,483,647 (signed 32-bit representation limit), shared by all Jobs, with a
+default of 9,192 batches. An explicitly configured capacity takes precedence.
+A batch contains one Job cycle. Buffers grow with actual queued work. At 4,096
+rows per cycle, a full default queue holds about 1.68 GiB of row payload on
+Linux/amd64, excluding other allocations.
 A larger queue provides more temporary buffering, not a higher sustained write
 rate. Changing the supported upper bound does not change existing settings.
 After Append, row buffers return to the Job pool (at most 32 idle buffers) or
@@ -115,7 +115,7 @@ records wait for Flush; no per-cycle waiting threads are created. Each Job has
 four initial buffers and at most 32 cached idle buffers. Stop drains its accepted
 work and retires the pool.
 
-Defaults remain a 512-batch queue and a 1-second periodic native Flush, configured
+The defaults are a 9,192-batch queue and a 1-second periodic native Flush, configured
 under `settings.json.ls.writer`. The retained `flushMaxRows` setting controls the
 old pure-Go backend; the C CLI manages its own internal buffering. The native
 backend does not add a Flush per cycle or per logical Job Stop. Closing an

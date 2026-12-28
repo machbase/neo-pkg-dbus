@@ -16,15 +16,21 @@ test('writer queue accepts up to INT32_MAX batches and keeps the clean-install d
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'conf.d'));
   const settings = defaultSettings();
-  assert.equal(settings.ls.writer.queueCapacity, 512);
+  assert.equal(settings.ls.writer.queueCapacity, 9192);
+  const packaged = JSON.parse(fs.readFileSync(path.join(__dirname, '../conf.d/settings.json'), 'utf8'));
+  assert.deepEqual(packaged.ls.writer, settings.ls.writer);
   const file = path.join(root, 'conf.d/settings.json');
-  for (const capacity of [1, 512, 1024, 1025, 2048, 4096, 4097, 65536, 1000000, MAX_QUEUE_CAPACITY]) {
+  const snapshot = path.join(root, 'conf.d/go-collector.json');
+  fs.writeFileSync(file, JSON.stringify({ ...settings, ls: { writer: { flushIntervalMs: 1000 } } }));
+  refreshLsPolicy(root);
+  assert.equal(JSON.parse(fs.readFileSync(snapshot)).writer.queueCapacity, 9192);
+  for (const capacity of [1, 512, 1024, 1025, 2048, 4096, 4097, 9192, 65536, 1048576, MAX_QUEUE_CAPACITY]) {
     settings.ls.writer.queueCapacity = capacity;
     assert.equal(validateSettings(settings).ls.writer.queueCapacity, capacity);
     fs.writeFileSync(file, JSON.stringify(settings));
     assert.equal(loadSettings(file).ls.writer.queueCapacity, capacity);
     refreshLsPolicy(root);
-    const policy = JSON.parse(fs.readFileSync(path.join(root, 'conf.d/go-collector.json')));
+    const policy = JSON.parse(fs.readFileSync(snapshot));
     assert.equal(policy.writer.queueCapacity, capacity);
     assert.equal(policy.writer.flushIntervalMs, 1000);
     assert.deepEqual(policy.scheduler, settings.ls.scheduler);

@@ -37,7 +37,7 @@ CCR-114 상태 일치 버그 수정 검증: Monitoring에서 daemon의 보호 �
 CCR-114 (2026-12-09 승인): LS Job Monitoring에 공통 저장소의 용량·사용률·가용 공간·선택 한도·보호 상태·마지막 측정 시각을 읽기 전용으로 표시한다. Byte 모드는 데이터 폴더 점유량도 표시한다. 개별 Job 사용량으로 표현하지 않으며 보호가 enabled이면 논리 Job이 중지되어도 5초 polling과 기존 수동 Refresh reset을 유지한다. 서비스 정지·오래된 수치는 last-known으로, OFF는 measurement off로 표시하고 OFF에서 용량을 따로 조회하지 않는다. 설정 편집은 추가하지 않는다. Start의 용량 초과·측정 실패는 코드 대신 실제 안내 문구를 표시하고, 공간 확보 후 수동 Start를 안내한다. 기준은 DBUS_SDD.md CCR-114와 ../DISK_PROTECTION.md다.
 
 2026-11-23 **CCR-113**은 LS 내부 writer queue 상한을 signed 32-bit 표현 범위인
-2,147,483,647 batch로 늘린다. 실제 capacity는 내부 설정으로 정하고 기본값은512다.
+2,147,483,647 batch로 늘린다. 실제 capacity는 내부 설정으로 정하며 **CCR-118**의 기본값은 9,192배치다.
 FE 설정·skip 표시·API·Job schema는 변경하지 않는다.
 
 2026-11-18 **CCR-112**는 LS 내부 writer queue 상한을 1,024에서 4,096 batch로
